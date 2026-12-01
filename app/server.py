@@ -127,6 +127,9 @@ class Store:
                              ("last_chunk_at", "REAL")):
                 if col not in cols:
                     c.execute(f"ALTER TABLE meetings ADD COLUMN {col} {ddl}")
+            # Laughter markers (issue 34): each marker's own timing, JSON [{text,start_ms,end_ms}]; NULL otherwise.
+            if "marks" not in {r[1] for r in c.execute("PRAGMA table_info(segments)")}:
+                c.execute("ALTER TABLE segments ADD COLUMN marks TEXT")
 
     def conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -385,13 +388,28 @@ def transcribe_failures(c: sqlite3.Connection, mid: str) -> tuple[int, str | Non
     return failed, (err[0] if err else None)
 
 
+def _segment_rows(c: sqlite3.Connection, mid: str) -> list[dict[str, Any]]:
+    """Transcript segments; a segment with laughter markers (issue 34) also carries `marks`, others are unchanged."""
+    out = []
+    for r in c.execute("SELECT id, source, start_ms, end_ms, text, marks FROM segments WHERE meeting_id=? ORDER BY start_ms, ord",
+                       (mid,)):
+        d = dict(r)
+        marks = d.pop("marks")
+        if marks:
+            try:
+                d["marks"] = json.loads(marks)
+            except ValueError:
+                pass
+        out.append(d)
+    return out
+
+
 def meeting_detail(c: sqlite3.Connection, mid: str) -> dict[str, Any]:
     row = c.execute("SELECT * FROM meetings WHERE id=? AND deleted=0", (mid,)).fetchone()
     if not row:
         raise HTTPException(404, "meeting not found")
     d = meeting_summary(row)
-    segs = [dict(r) for r in c.execute(
-        "SELECT id, source, start_ms, end_ms, text FROM segments WHERE meeting_id=? ORDER BY start_ms, ord", (mid,))]
+    segs = _segment_rows(c, mid)
     enh = json.loads(row["enhanced_json"]) if row["enhanced_json"] else None
     if enh is None and row["import_summary"]:
         enh = {"template": "imported", "markdown": row["import_summary"], "created_at": row["created_at"],
@@ -657,6 +675,72 @@ async def stt(client: httpx.AsyncClient, data: bytes, depth: int = 0, prompt: st
         return " ".join(t for t in [await stt(client, a, depth + 1, prompt), await stt(client, b, depth + 1, prompt)] if t)
 
 
+LAUGHTER_SWITCH = "laughter-markers"   # issue 34, off by default
+
+
+async def stt_words(client: httpx.AsyncClient, data: bytes, prompt: str = "") -> dict:
+    """The same request as stt() asking for word timings (OpenAI verbose_json); {} when the transcriber heard nothing."""
+    form = {"mode": "meeting", **({"model": STT_MODEL} if STT_MODEL else {}), **({"prompt": prompt} if prompt else {}),
+            "response_format": "verbose_json", "timestamp_granularities[]": ["word", "segment"]}
+    r = await client.post(STT_URL, files={"file": ("chunk.wav", data, "audio/wav")}, data=form)
+    if r.status_code == 422:
+        raise STTRefused(f"transcriber refused the request (422): {_refusal_detail(r)}")
+    if r.status_code == 502 and "no transcript" in r.text:
+        return {}
+    r.raise_for_status()
+    d = r.json()
+    if re.search(r"(?i)^(i'?m sorry|i cannot|as an ai|i can'?t (help|assist|transcribe))", (d.get("text") or "").strip()):
+        raise RuntimeError("assistant_refusal")
+    return d
+
+
+def _pcm16k(data: bytes) -> bytes | None:
+    """16 kHz mono 16-bit PCM of a WAV chunk, or None when it is any other format."""
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != 16000:
+                return None
+            return w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        return None
+
+
+async def stt_marked(client: httpx.AsyncClient, data: bytes, start_ms: int, prompt: str = "") -> tuple[str, list | None]:
+    """Transcript text for one stretch of audio, plus laughter markers when the `laughter-markers` switch is on.
+
+    Switch off, or no laugh heard: exactly stt() (the same request, the same text). A laugh heard: the transcriber is
+    asked for word timings and "haha"/"hahaha" goes between the words where the laugh happened (laughter.mark)."""
+    from wizard_switches import switch_on
+    if not switch_on(LAUGHTER_SWITCH):
+        return await stt(client, data, prompt=prompt), None
+    laughs: list = []
+    try:
+        pcm = _pcm16k(data)
+        if pcm:
+            import laughter
+            laughs = await asyncio.to_thread(laughter.detect, pcm)
+    except Exception as exc:  # noqa: BLE001 - a broken detector must never cost the words
+        log.warning("laughter detection failed: %s", exc)
+    if not laughs:
+        return await stt(client, data, prompt=prompt), None
+    try:
+        verbose = await stt_words(client, data, prompt)
+    except STTRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.warning("word timings failed, transcript without laughter markers: %s", exc)
+        return await stt(client, data, prompt=prompt), None
+    import laughter
+    return laughter.mark(laughter.words_ms(verbose, start_ms), laughs, start_ms)
+
+
+def _segment_span(start_ms: int, end_ms: int, text: str, marks: list | None) -> tuple[int, int]:
+    """A segment holding only laughter markers takes the laughter's own timing (issue 34)."""
+    if marks and not re.sub(r"\b(?:haha|hahaha)\b", "", text).strip():
+        return min(m["start_ms"] for m in marks), max(m["end_ms"] for m in marks)
+    return start_ms, end_ms
+
+
 # ---------------------------------------------------------------- window transcription
 # 5-second pieces cut words in half and give the model too little context (a lone spoken
 # question can come back *answered*). Recordings created with transcribe=window keep the
@@ -743,8 +827,10 @@ async def window_pass(client: httpx.AsyncClient) -> bool:
         else:
             return False
     failed_error = None
+    marks = None
     try:
-        text = await stt(client, _wav_bytes(job["pcm"]), prompt=WINDOW_PROMPT) if len(job["pcm"]) > 9600 else ""
+        text, marks = (await stt_marked(client, _wav_bytes(job["pcm"]), job["start_ms"], prompt=WINDOW_PROMPT)
+                       if len(job["pcm"]) > 9600 else ("", None))
     except Exception as exc:  # noqa: BLE001
         with closing(db()) as c:
             row = c.execute("SELECT attempts FROM tx_window WHERE meeting_id=? AND source=?", (job["meeting_id"], job["source"])).fetchone()
@@ -760,9 +846,10 @@ async def window_pass(client: httpx.AsyncClient) -> bool:
     end_ms = job["start_ms"] + job["cut_ms"]
     with closing(db()) as c:
         if text:
-            c.execute("INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord) VALUES (?,?,?,?,?,?,?)",
+            a, b = _segment_span(job["start_ms"], end_ms, text, marks)
+            c.execute("INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
                       (f"{job['meeting_id']}_{job['source']}_w{job['start_ms']}", job["meeting_id"], job["source"],
-                       job["start_ms"], end_ms, text, job["first_seq"]))
+                       a, b, text, job["first_seq"], json.dumps(marks) if marks else None))
         for k in job["run"]:
             if k["start_ms"] + k["duration_ms"] <= end_ms + 5:
                 c.execute("UPDATE chunks SET state=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
@@ -798,13 +885,14 @@ async def transcription_worker(stop: asyncio.Event) -> None:
                 continue
             key = (job["meeting_id"], job["source"], job["seq"])
             try:
-                text = await stt(client, Path(job["path"]).read_bytes())
+                text, marks = await stt_marked(client, Path(job["path"]).read_bytes(), job["start_ms"])
                 with closing(db()) as c:
                     if text:
+                        a, b = _segment_span(job["start_ms"], job["start_ms"] + job["duration_ms"], text, marks)
                         c.execute(
-                            "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord) VALUES (?,?,?,?,?,?,?)",
+                            "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
                             (f"{job['meeting_id']}_{job['source']}_{job['seq']}", job["meeting_id"], job["source"],
-                             job["start_ms"], job["start_ms"] + job["duration_ms"], text, job["seq"]))
+                             a, b, text, job["seq"], json.dumps(marks) if marks else None))
                     c.execute("UPDATE chunks SET state='done', error=NULL WHERE meeting_id=? AND source=? AND seq=?", key)
             except Exception as exc:  # noqa: BLE001
                 attempts = job["attempts"] + 1
@@ -1099,8 +1187,7 @@ async def get_segments(mid: str, after: str = ""):
         row = c.execute("SELECT status FROM meetings WHERE id=? AND deleted=0", (_mid(mid),)).fetchone()
         if not row:
             raise HTTPException(404, "meeting not found")
-        segs = [dict(r) for r in c.execute(
-            "SELECT id, source, start_ms, end_ms, text FROM segments WHERE meeting_id=? ORDER BY start_ms, ord", (mid,))]
+        segs = _segment_rows(c, mid)
         if after:
             ids = [s["id"] for s in segs]
             if after in ids:

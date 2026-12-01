@@ -1,6 +1,6 @@
 # Recorder
 
-Official Wizard OS app (id `mizel`; formerly Mizel.ai). A recorder backend that starts empty: meetings, notes, audio upload, searchable transcripts, an HTTP API and MCP tools. No recordings, transcripts, calendars, credentials or model weights are included; speech recognition comes from the shared transcription provider.
+Official Wizard OS app (id `mizel`; formerly Mizel.ai). A recorder backend that starts empty: meetings, notes, audio upload, searchable transcripts, an HTTP API and MCP tools. No recordings, transcripts, calendars or credentials are included; speech recognition comes from the shared transcription provider. The only model weights are a 4 MB sound classifier (YAMNet, Apache-2.0) for laughter markers.
 
 `privacy: private` in `wizard.md` is a runtime promise: this app's recordings and transcripts are not readable by public agents.
 
@@ -47,3 +47,11 @@ GPL-3.0-only. See `LICENSE`.
 The full Recorder screen (live words while recording, Ask cards, live summary, playback, transcript and outline) is in
 `live/` and is served by this app at `/live/`; opening the app's address goes there. It needs a live words key (`TINFOIL_API_KEY`) in the app settings; Ask cards also need the agent
 endpoint and key. See `live/README.md`.
+
+## Laughter in transcripts (switch `laughter-markers`, off by default)
+
+Whisper drops laughter, so a joke reads as a flat statement. With the switch on, a small sound classifier runs next to
+the speech model in Recorder's transcription step and writes "haha" (short laugh) or "hahaha" (longer) into the
+transcript where people laughed (`app/laughter.py`). Model: Google's YAMNet AudioSet classifier, MediaPipe float32
+TFLite (`app/models/yamnet.tflite`, Apache-2.0, sha256 `4d8b4a53…4c584faf`), run with LiteRT. A stretch with no laugh
+sends the Transcriber exactly today's request. Test clips and how they were made: `tests/fixtures/laughter/`.

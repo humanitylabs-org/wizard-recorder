@@ -36,7 +36,7 @@ def test_switch_is_gone_and_its_stored_value_is_cleared(tmp_path):
 
     async def test(s, c):
         import wizard_switches
-        assert wizard_switches.switches_doc()['switches'] == []
+        assert 'live-screen' not in {x['id'] for x in wizard_switches.switches_doc()['switches']}
         assert not (tmp_path / 'switches.json').exists()
     run_test(tmp_path, test)
 

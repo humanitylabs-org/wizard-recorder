@@ -9,6 +9,8 @@
 !app/wizard_switches.py
 !app/live_screen.py
 !app/ready_extension.py
+!app/laughter.py
+!app/models/yamnet.tflite
 !ready/shell.js
 !ready/shell.css
 !live/package.json

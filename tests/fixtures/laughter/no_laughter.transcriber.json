@@ -1,0 +1,190 @@
+{
+"text": "Good morning. Can you hear me alright? Yes, loud and clear. Shall we start with the roadmap? Sure. The first item is the release schedule for next month. I think we can ship it on the 14th.",
+"words": [
+{
+"word": " Good",
+"start": 0.0,
+"end": 0.18
+},
+{
+"word": " morning.",
+"start": 0.18,
+"end": 0.54
+},
+{
+"word": " Can",
+"start": 1.04,
+"end": 1.28
+},
+{
+"word": " you",
+"start": 1.28,
+"end": 1.42
+},
+{
+"word": " hear",
+"start": 1.42,
+"end": 1.66
+},
+{
+"word": " me",
+"start": 1.66,
+"end": 1.82
+},
+{
+"word": " alright?",
+"start": 1.82,
+"end": 2.12
+},
+{
+"word": " Yes,",
+"start": 3.06,
+"end": 3.44
+},
+{
+"word": " loud",
+"start": 3.76,
+"end": 3.94
+},
+{
+"word": " and",
+"start": 3.94,
+"end": 4.16
+},
+{
+"word": " clear.",
+"start": 4.16,
+"end": 4.58
+},
+{
+"word": " Shall",
+"start": 5.06,
+"end": 5.32
+},
+{
+"word": " we",
+"start": 5.32,
+"end": 5.54
+},
+{
+"word": " start",
+"start": 5.54,
+"end": 5.8
+},
+{
+"word": " with",
+"start": 5.8,
+"end": 6.12
+},
+{
+"word": " the",
+"start": 6.12,
+"end": 6.3
+},
+{
+"word": " roadmap?",
+"start": 6.3,
+"end": 6.6
+},
+{
+"word": " Sure.",
+"start": 10.4,
+"end": 10.92
+},
+{
+"word": " The",
+"start": 11.4,
+"end": 11.54
+},
+{
+"word": " first",
+"start": 11.54,
+"end": 11.8
+},
+{
+"word": " item",
+"start": 11.8,
+"end": 12.14
+},
+{
+"word": " is",
+"start": 12.14,
+"end": 12.34
+},
+{
+"word": " the",
+"start": 12.34,
+"end": 12.5
+},
+{
+"word": " release",
+"start": 12.5,
+"end": 12.72
+},
+{
+"word": " schedule",
+"start": 12.72,
+"end": 13.16
+},
+{
+"word": " for",
+"start": 13.16,
+"end": 13.48
+},
+{
+"word": " next",
+"start": 13.48,
+"end": 13.76
+},
+{
+"word": " month.",
+"start": 13.76,
+"end": 14.22
+},
+{
+"word": " I",
+"start": 15.08,
+"end": 15.3
+},
+{
+"word": " think",
+"start": 15.3,
+"end": 15.56
+},
+{
+"word": " we",
+"start": 15.56,
+"end": 15.8
+},
+{
+"word": " can",
+"start": 15.8,
+"end": 16.02
+},
+{
+"word": " ship",
+"start": 16.02,
+"end": 16.24
+},
+{
+"word": " it",
+"start": 16.24,
+"end": 16.44
+},
+{
+"word": " on",
+"start": 16.44,
+"end": 16.6
+},
+{
+"word": " the",
+"start": 16.6,
+"end": 16.74
+},
+{
+"word": " 14th.",
+"start": 16.74,
+"end": 17.42
+}
+]
+}

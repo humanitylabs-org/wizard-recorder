@@ -37,4 +37,8 @@ html[data-wz-hosted] :is(.w-menu, .w-toast, .cite-tip, .palette, .sheet, .panel,
 html[data-wz-hosted] .composer.inline .composer-box { background: var(--wz-surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
 html[data-wz-hosted] .who-hint { color: var(--wz-text); }
 html[data-wz-hosted] .live-card .a.clamp.is-long::after { background: linear-gradient(transparent, var(--wz-overlay)); }
+/* One title (APP-DESIGN-RULES rule 3): the Wizard window header names the app, so the hosted page drops its own logo +
+ * name row (wizard-recorder#37). A plain browser tab keeps it. */
+html[data-wz-hosted] .side-head { display: none; }
+html[data-wz-hosted] .side-actions { padding-top: calc(12px + var(--w-safe-top, 0px)); }
 /* ===== END Wizard OS Appearance v1 hosted layer */

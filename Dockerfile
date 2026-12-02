@@ -6,7 +6,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM mirror.gcr.io/library/python:3.12-slim
 LABEL org.opencontainers.image.source="https://github.com/humanitylabs-org/wizard-recorder"
-LABEL org.opencontainers.image.licenses="GPL-3.0-only"
+LABEL org.opencontainers.image.licenses="MIT"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MEETINGS_DATA=/data MIZEL_LIVE_DIR=/live
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 1000 --create-home recorder && mkdir -p /data && chown 1000:1000 /data

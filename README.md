@@ -40,7 +40,7 @@ Release images (linux/amd64 and linux/arm64) are built by the `Build, test and p
 
 ## License
 
-GPL-3.0-only. See `LICENSE`.
+MIT. See `LICENSE`.
 
 ## Live screen
 

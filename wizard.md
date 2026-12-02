@@ -12,7 +12,7 @@ personal_data: reads your recordings and meeting transcripts   # holds the owner
 version: 0.2.13
 summary: Record meetings, upload audio, keep notes and search transcripts using the shared transcriber.
 icon: icon.png
-license: GPL-3.0-only
+license: MIT
 source: https://github.com/humanitylabs-org/wizard-recorder
 runtime:
   kind: runtipi

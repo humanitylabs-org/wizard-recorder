@@ -165,3 +165,28 @@ def test_an_old_off_value_no_longer_drops_the_markers(tmp_path):
             text, marks = await s.stt_marked(stt, wav(pcm('two_people_laughing')), 0)
         assert [m['text'] for m in marks] == ['haha', 'haha', 'hahaha'] and 'hahaha' in text
     run_test(tmp_path, test)
+
+
+def test_whispers_own_laugh_word_is_not_written_twice():
+    """A laughter-only stretch where Whisper wrote its own laugh word ~0.5 s before the detected laugh (tester, PR 41)."""
+    import laughter
+    for word, marker in [(' Hahaha.', 'hahaha'), (' Hahahaha!', 'haha')]:
+        laughs = [{'start_ms': 1000, 'end_ms': 4000 if marker == 'hahaha' else 2200, 'marker': marker}]
+        words = [{'word': word, 'start_ms': 10000, 'end_ms': 10450}]
+        text, marks = laughter.mark(words, laughs, 10000)
+        assert text == marker and marks == [{'text': marker, 'start_ms': 11000, 'end_ms': laughs[0]['end_ms'] + 10000}]
+
+
+def test_laughter_only_segment_takes_the_laughs_timing(tmp_path):
+    async def test(s, c):
+        assert s._segment_span(10000, 15000, 'hahaha', [{'text': 'hahaha', 'start_ms': 11000, 'end_ms': 14000}]) == (11000, 14000)
+    run_test(tmp_path, test)
+
+
+def test_a_laugh_word_far_from_any_laugh_and_real_words_stay():
+    import laughter
+    words = [{'word': ' He', 'start_ms': 0, 'end_ms': 300}, {'word': ' said', 'start_ms': 300, 'end_ms': 600},
+             {'word': ' haha', 'start_ms': 600, 'end_ms': 900}, {'word': ' once.', 'start_ms': 900, 'end_ms': 1200},
+             {'word': ' Then', 'start_ms': 5000, 'end_ms': 5300}, {'word': ' stop.', 'start_ms': 7000, 'end_ms': 7300}]
+    text, _ = laughter.mark(words, [{'start_ms': 5500, 'end_ms': 6500, 'marker': 'haha'}], 0)
+    assert text == 'He said haha once. Then haha stop.'

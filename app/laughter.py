@@ -32,7 +32,7 @@ _model = {}
 
 def _interpreter():
     if "it" not in _model:
-        from ai_edge_litert.interpreter import Interpreter   # imported only when the switch is on
+        from ai_edge_litert.interpreter import Interpreter   # imported on first use
         it = Interpreter(model_path=str(MODEL), num_threads=1)
         it.allocate_tensors()
         _model["it"] = it
@@ -98,27 +98,39 @@ def detect(pcm: bytes, rate: int = RATE) -> list[dict]:
 _LAUGHY = re.compile(r"^[\W_]*(?:(?:ha|he|hah|heh|hee|hi)+h?|laughs?|laughing|laughter|chuckles?|giggles?)[\W_]*$", re.I)
 
 
+LAUGH_WORD_SLACK_MS = 1000   # Whisper times its own laugh word up to ~0.5 s off the detected laugh
+
+
 def _inside(w: dict, laugh: dict, rel: int) -> bool:
     a, b = w["start_ms"] - rel, w["end_ms"] - rel
     return a >= laugh["start_ms"] - 150 and b <= laugh["end_ms"] + 150
+
+
+def _laugh_word(w: dict, laughs: list[dict]) -> bool:
+    """Whisper's own word for a laugh ("Hahaha.") touching a detected laugh: the marker replaces it, so the laugh is
+    never written twice. Whisper times these loosely, so they only need to overlap the laugh give or take a second."""
+    if not _LAUGHY.match(w["word"].strip()):
+        return False
+    return any(w["start_ms"] < l["end_ms"] + LAUGH_WORD_SLACK_MS and w["end_ms"] > l["start_ms"] - LAUGH_WORD_SLACK_MS
+               for l in laughs)
 
 
 def mark(words: list[dict], laughs: list[dict], offset_ms: int = 0) -> tuple[str, list[dict]]:
     """Put each laugh's marker between the words where it happened.
 
     words: [{"word", "start_ms", "end_ms"}] in absolute ms; laughs: from detect() relative to offset_ms.
-    Returns (text, marks) where marks are [{"text", "start_ms", "end_ms"}] in absolute ms. Words that lie wholly inside a
-    laugh and look like laughter (or are Whisper's guess in a stretch with no speech outside laughter) are replaced.
+    Returns (text, marks) where marks are [{"text", "start_ms", "end_ms"}] in absolute ms. Whisper's own laugh words near
+    a laugh, and Whisper's guesses in a stretch with no speech outside laughter, are replaced by the marker.
     """
     if not laughs:
         return "".join(w["word"] for w in words).strip(), []
     abs_laughs = [dict(l, start_ms=l["start_ms"] + offset_ms, end_ms=l["end_ms"] + offset_ms) for l in laughs]
     # A stretch where every word sits inside a laugh has no speech: those words are Whisper guessing at the laugh.
-    only_laughs = bool(words) and all(any(_inside(w, l, 0) for l in abs_laughs) for w in words)
+    only_laughs = bool(words) and all(_laugh_word(w, abs_laughs) or any(_inside(w, l, 0) for l in abs_laughs)
+                                      for w in words)
     keep = []
     for w in words:
-        in_laugh = any(_inside(w, l, 0) for l in abs_laughs)
-        if in_laugh and (only_laughs or _LAUGHY.match(w["word"].strip())):
+        if _laugh_word(w, abs_laughs) or (only_laughs and any(_inside(w, l, 0) for l in abs_laughs)):
             continue
         keep.append(w)
     items = [(w["start_ms"], w["end_ms"], 1, w["word"].strip()) for w in keep]

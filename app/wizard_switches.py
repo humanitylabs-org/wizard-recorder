@@ -19,13 +19,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-# Live screen (issue #1) is on for everyone now; its switch is gone.
-SWITCHES = [
-    {'id': 'laughter-markers', 'name': 'Laughter in transcripts',
-     'description': 'Writes "haha" or "hahaha" into the transcript where people laugh, so a joke does not read as a '
-                    'flat statement. Detected on this Wizard with a small sound model; nothing leaves the box.',
-     'default': False, 'issues': ['humanitylabs-org/wizard-recorder#34']},
-]
+# Live screen (issue #1) and laughter markers (issue #34) are on for everyone now; their switches are gone.
+SWITCHES = []
 CONTRACT = 'wizard.app-switches/1'
 _LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}
 _lock = threading.Lock()

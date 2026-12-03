@@ -11,7 +11,7 @@ Call the installed app through Wizard's MCP gateway; discover its prefix with to
 - search_meetings: query titles, notes and transcripts; optional limit 1–200.
 - get_meeting: pass the exact meeting id from list/search. Returns every segment without clipping.
 - get_transcript: pass id, offset (default 0), limit (default 100, max 200). Follow next_offset until has_more=false. total_segments is the authoritative count. Concatenate segments in order; no text is shortened.
-- Laughter: "haha" (short) or "hahaha" (longer) in segment text marks where people laughed, when the owner has the Laughter in transcripts switch on; a segment with them also has `marks` (each marker's start_ms/end_ms). Read a line next to a laugh as possibly a joke, not a firm position.
+- Laughter: "haha" (short) or "hahaha" (longer) in segment text marks where people laughed; a segment with them also has `marks` (each marker's start_ms/end_ms). Read a line next to a laugh as possibly a joke, not a firm position.
 - start_recording: create a session with an optional title. It returns capture=awaiting_device: the owner starts the microphone in the app. Never report that this tool activated a microphone.
 - stop_recording: requests the connected device to stop and flush audio. `capture=awaiting_device_ack` means capture has not yet confirmed stopping; poll get_meeting until processing/ready and inspect pending/failed counts. A session with no active device finalizes immediately.
 

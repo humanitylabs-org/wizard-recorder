@@ -1,4 +1,4 @@
-"""Laughter markers for transcripts (issue 34, switch `laughter-markers`, off by default).
+"""Laughter markers for transcripts (issue 34, on for everyone).
 
 Whisper drops laughter (and invents words such as "Yeah." over a laugh), so a joke reads as a flat statement. A small
 sound classifier runs next to the speech model and finds the laughs; the transcript then gets "haha" (short laugh) or

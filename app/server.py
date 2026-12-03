@@ -675,9 +675,6 @@ async def stt(client: httpx.AsyncClient, data: bytes, depth: int = 0, prompt: st
         return " ".join(t for t in [await stt(client, a, depth + 1, prompt), await stt(client, b, depth + 1, prompt)] if t)
 
 
-LAUGHTER_SWITCH = "laughter-markers"   # issue 34, off by default
-
-
 async def stt_words(client: httpx.AsyncClient, data: bytes, prompt: str = "") -> dict:
     """The same request as stt() asking for word timings (OpenAI verbose_json); {} when the transcriber heard nothing."""
     form = {"mode": "meeting", **({"model": STT_MODEL} if STT_MODEL else {}), **({"prompt": prompt} if prompt else {}),
@@ -706,13 +703,10 @@ def _pcm16k(data: bytes) -> bytes | None:
 
 
 async def stt_marked(client: httpx.AsyncClient, data: bytes, start_ms: int, prompt: str = "") -> tuple[str, list | None]:
-    """Transcript text for one stretch of audio, plus laughter markers when the `laughter-markers` switch is on.
+    """Transcript text for one stretch of audio, plus laughter markers (issue 34, on for everyone).
 
-    Switch off, or no laugh heard: exactly stt() (the same request, the same text). A laugh heard: the transcriber is
-    asked for word timings and "haha"/"hahaha" goes between the words where the laugh happened (laughter.mark)."""
-    from wizard_switches import switch_on
-    if not switch_on(LAUGHTER_SWITCH):
-        return await stt(client, data, prompt=prompt), None
+    No laugh heard: exactly stt() (the same request, the same text). A laugh heard: the transcriber is asked for word
+    timings and "haha"/"hahaha" goes between the words where the laugh happened (laughter.mark)."""
     laughs: list = []
     try:
         pcm = _pcm16k(data)

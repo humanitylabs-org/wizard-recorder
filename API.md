@@ -9,7 +9,7 @@ Recording flow:
 3. `POST /api/meetings/{id}/stop` with `{"final_seq":{"me":0}}` promises final chunk numbers and lets the worker finish. Read the meeting until status is ready; check failed chunk counts before reporting transcription complete.
 4. `GET /api/meetings/{id}` returns notes, transcript segments, pending/failed counts and stored-audio status. `GET /api/meetings/{id}/audio.wav` supports ranges; `export.md` exports notes and transcript.
 
-Laughter markers (switch `laughter-markers`, off by default; issue 34): a segment where people laughed has "haha" (short laugh) or "hahaha" (longer) in its `text` between the words where it happened, and a `marks` list `[{"text":"haha","start_ms":..,"end_ms":..}]` with each marker's own timing. A stretch with only laughter is a segment holding only the marker, timed to the laugh. Segments without laughter, and every segment with the switch off, are unchanged (no `marks` key).
+Laughter markers (issue 34): a segment where people laughed has "haha" (short laugh) or "hahaha" (longer) in its `text` between the words where it happened, and a `marks` list `[{"text":"haha","start_ms":..,"end_ms":..}]` with each marker's own timing. A stretch with only laughter is a segment holding only the marker, timed to the laugh. Segments without laughter are unchanged (no `marks` key).
 
 `PUT /api/meetings/{id}/notes` accepts `notes` and `base_rev`; a stale revision returns 409. `PATCH /api/meetings/{id}` changes title. `GET /api/meetings?q=term&limit=100` searches this app's content; limit is 1–200. `DELETE /api/meetings/{id}` marks a meeting deleted.
 

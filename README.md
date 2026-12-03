@@ -48,9 +48,9 @@ The full Recorder screen (live words while recording, Ask cards, live summary, p
 `live/` and is served by this app at `/live/`; opening the app's address goes there. It needs a live words key (`TINFOIL_API_KEY`) in the app settings; Ask cards also need the agent
 endpoint and key. See `live/README.md`.
 
-## Laughter in transcripts (switch `laughter-markers`, off by default)
+## Laughter in transcripts
 
-Whisper drops laughter, so a joke reads as a flat statement. With the switch on, a small sound classifier runs next to
+Whisper drops laughter, so a joke reads as a flat statement. A small sound classifier runs next to
 the speech model in Recorder's transcription step and writes "haha" (short laugh) or "hahaha" (longer) into the
 transcript where people laughed (`app/laughter.py`). Model: Google's YAMNet AudioSet classifier, MediaPipe float32
 TFLite (`app/models/yamnet.tflite`, Apache-2.0, sha256 `4d8b4a53…4c584faf`), run with LiteRT. A stretch with no laugh

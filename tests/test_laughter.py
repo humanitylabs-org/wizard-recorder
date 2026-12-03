@@ -1,4 +1,4 @@
-"""Laughter markers in transcripts (issue 34, switch `laughter-markers`, off by default).
+"""Laughter markers in transcripts (issue 34, on for everyone; its switch was removed).
 
 Runs the real detector (YAMNet on LiteRT) on synthetic clips (tests/fixtures/laughter/SOURCES.md) and replays what the
 box's real Transcriber answered for them.
@@ -90,27 +90,9 @@ def fake_transcriber(name, calls):
     return handler
 
 
-def switch(tmp_path, on):
-    (tmp_path / 'switches.json').write_text(json.dumps({'laughter-markers': on}))
-
-
 @needs_ffmpeg
-@pytest.mark.parametrize('name', ['two_people_laughing', 'laughter_only', 'no_laughter'])
-def test_switch_off_sends_todays_request_and_keeps_todays_text(tmp_path, name):
+def test_without_laughter_is_identical_to_plain_transcription(tmp_path):
     async def test(s, c):
-        switch(tmp_path, False)
-        calls = []
-        async with httpx.AsyncClient(transport=httpx.MockTransport(fake_transcriber(name, calls))) as stt:
-            text, marks = await s.stt_marked(stt, wav(pcm(name)), 0)
-        assert marks is None and len(calls) == 1 and 'verbose_json' not in calls[0]
-        assert text == json.loads((FIX / f'{name}.transcriber.json').read_text())['text']
-    run_test(tmp_path, test)
-
-
-@needs_ffmpeg
-def test_switch_on_without_laughter_is_identical_to_today(tmp_path):
-    async def test(s, c):
-        switch(tmp_path, True)
         calls = []
         async with httpx.AsyncClient(transport=httpx.MockTransport(fake_transcriber('no_laughter', calls))) as stt:
             text, marks = await s.stt_marked(stt, wav(pcm('no_laughter')), 0)
@@ -124,7 +106,6 @@ def test_switch_on_without_laughter_is_identical_to_today(tmp_path):
 def test_uploaded_clip_gets_markers_with_their_own_timing(tmp_path):
     """The full path a box runs: upload -> 30 s chunks -> transcription worker -> segments API."""
     async def test(s, c):
-        switch(tmp_path, True)
         calls = []
         clips = {'two_people_laughing': None, 'laughter_only': None}
         for name in clips:
@@ -164,7 +145,48 @@ def test_uploaded_clip_gets_markers_with_their_own_timing(tmp_path):
     run_test(tmp_path, test)
 
 
-def test_switch_is_declared_off_and_linked():
-    import wizard_switches
-    sw = next(x for x in wizard_switches.SWITCHES if x['id'] == 'laughter-markers')
-    assert sw['default'] is False and sw['issues'] == ['humanitylabs-org/wizard-recorder#34']
+def test_switch_is_gone_and_its_stored_value_is_cleared(tmp_path):
+    (tmp_path / 'switches.json').write_text(json.dumps({'laughter-markers': False}))
+
+    async def test(s, c):
+        import wizard_switches
+        assert 'laughter-markers' not in {x['id'] for x in wizard_switches.switches_doc()['switches']}
+        assert not (tmp_path / 'switches.json').exists()
+    run_test(tmp_path, test)
+
+
+@needs_ffmpeg
+def test_an_old_off_value_no_longer_drops_the_markers(tmp_path):
+    (tmp_path / 'switches.json').write_text(json.dumps({'laughter-markers': False}))
+
+    async def test(s, c):
+        calls = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fake_transcriber('two_people_laughing', calls))) as stt:
+            text, marks = await s.stt_marked(stt, wav(pcm('two_people_laughing')), 0)
+        assert [m['text'] for m in marks] == ['haha', 'haha', 'hahaha'] and 'hahaha' in text
+    run_test(tmp_path, test)
+
+
+def test_whispers_own_laugh_word_is_not_written_twice():
+    """A laughter-only stretch where Whisper wrote its own laugh word ~0.5 s before the detected laugh (tester, PR 41)."""
+    import laughter
+    for word, marker in [(' Hahaha.', 'hahaha'), (' Hahahaha!', 'haha')]:
+        laughs = [{'start_ms': 1000, 'end_ms': 4000 if marker == 'hahaha' else 2200, 'marker': marker}]
+        words = [{'word': word, 'start_ms': 10000, 'end_ms': 10450}]
+        text, marks = laughter.mark(words, laughs, 10000)
+        assert text == marker and marks == [{'text': marker, 'start_ms': 11000, 'end_ms': laughs[0]['end_ms'] + 10000}]
+
+
+def test_laughter_only_segment_takes_the_laughs_timing(tmp_path):
+    async def test(s, c):
+        assert s._segment_span(10000, 15000, 'hahaha', [{'text': 'hahaha', 'start_ms': 11000, 'end_ms': 14000}]) == (11000, 14000)
+    run_test(tmp_path, test)
+
+
+def test_a_laugh_word_far_from_any_laugh_and_real_words_stay():
+    import laughter
+    words = [{'word': ' He', 'start_ms': 0, 'end_ms': 300}, {'word': ' said', 'start_ms': 300, 'end_ms': 600},
+             {'word': ' haha', 'start_ms': 600, 'end_ms': 900}, {'word': ' once.', 'start_ms': 900, 'end_ms': 1200},
+             {'word': ' Then', 'start_ms': 5000, 'end_ms': 5300}, {'word': ' stop.', 'start_ms': 7000, 'end_ms': 7300}]
+    text, _ = laughter.mark(words, [{'start_ms': 5500, 'end_ms': 6500, 'marker': 'haha'}], 0)
+    assert text == 'He said haha once. Then haha stop.'

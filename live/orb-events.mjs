@@ -3,11 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 const id = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
 const messageId = v => id(v) || (Number.isSafeInteger(v)&&v>=0);
+// The Wizard Agent Service serves a sent file's marker as [WIZARD_FILE_CHIPS_V1] (projectWizardFileMarkers); the
+// stored [WIZARD_FILES_V1] form is read too. Before 0.2.15 only the stored form was read, so no ask ever bound.
 function audioReferences(message) {
   const text=typeof message.content==='string'?message.content:JSON.stringify(message.content||'');
-  const match=/\[WIZARD_FILES_V1\]\s*(\[[\s\S]*?\])\s*\[\/WIZARD_FILES_V1\]/.exec(text);
-  try{return match?JSON.parse(match[1]).map(f=>f.id):[];}catch{return [];}
+  const ids=[];
+  for(const match of text.matchAll(/\[(WIZARD_FILES_V1|WIZARD_FILE_CHIPS_V1)\]\s*(\[[\s\S]*?\])\s*\[\/\1\]/g)){
+    try{for(const f of JSON.parse(match[2]))if(f&&f.id!=null)ids.push(f.id);}catch{/* not a file list */}
+  }
+  return ids;
 }
+// A finished ask whose original message never binds stops reading the thread after this many tries
+// (wizard-agent-service issue 761: five finished asks re-read their run and thread every 5 s for good).
+export const BIND_TRIES=3;
 const statuses = ['paused','captured','queued','failed','unconfirmed','sent','cancelled','local'];
 export class OrbEvents {
   constructor(file) {
@@ -46,6 +54,10 @@ export class OrbEvents {
     if(this.refreshing)return;this.refreshing=true;
     try {for(const row of Object.values(this.rows)) {
       if(!row.runId||!row.threadId||!row.deliveryKey||row.status==='cancelled'||row.steered)continue;
+      // A finished ask with nothing left to bind is never read again (no run read, no thread read).
+      const ended=row.status==='answered'||row.runTerminal;
+      const unbound=!row.userMessageId&&row.audioFileId&&readMessages&&(row.bindTries||0)<BIND_TRIES;
+      if(ended&&!unbound)continue;
       try {
         // Verify against server-owned admission, before reading selected thread history.
         // A steer flag cannot authorize projection of another request's response.
@@ -54,13 +66,16 @@ export class OrbEvents {
         if((run.session_id||run.sessionId)!==row.threadId)continue;
         if(!verifyDelivery && run.idempotency_key!==row.deliveryKey)continue;
         if(run.idempotency_key && run.idempotency_key!==row.deliveryKey)continue;
-        if(!row.userMessageId && row.audioFileId && readMessages){
+        // The thread is read to bind the ask's own message once its run has ended (the message is in the thread by
+        // then), not on every 5 s tick while it runs; a try that finds no single match counts towards BIND_TRIES.
+        if(unbound && !messageId(run.user_message_id) && (ended||['completed','failed','cancelled','interrupted'].includes(run.status))){
           const messages=await readMessages(row);
           if(this.rows[row.id].clientRevision!==row.clientRevision)continue;
           const matches=messages.complete===false?[]:messages.filter(m=>m.role==='user'&&audioReferences(m).includes(row.audioFileId));
+          const current=this.rows[row.id];
           if(matches.length===1&&messageId(matches[0].id??matches[0].message_id)){
-            const current=this.rows[row.id];this.save({...this.rows,[row.id]:{...current,userMessageId:matches[0].id??matches[0].message_id,revision:current.revision+1}});
-          }
+            this.save({...this.rows,[row.id]:{...current,userMessageId:matches[0].id??matches[0].message_id,revision:current.revision+1}});
+          } else this.save({...this.rows,[row.id]:{...current,bindTries:(current.bindTries||0)+1}});
         }
         if(row.status==='answered'||row.runTerminal)continue;
 

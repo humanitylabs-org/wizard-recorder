@@ -152,6 +152,10 @@ CREATE TABLE IF NOT EXISTS tx_window (
   attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0, error TEXT,
   PRIMARY KEY (meeting_id, source)
 );
+CREATE TABLE IF NOT EXISTS tx_claims (
+  meeting_id TEXT NOT NULL, source TEXT NOT NULL, start_ms INTEGER NOT NULL, first_seq INTEGER NOT NULL,
+  PRIMARY KEY (meeting_id, source, start_ms)
+);
 """
 
 
@@ -252,6 +256,7 @@ def import_mizel(c: sqlite3.Connection) -> int:
         if row:
             c.execute("DELETE FROM segments WHERE meeting_id=?", (mid,))
             c.execute("DELETE FROM tx_window WHERE meeting_id=?", (mid,))
+            c.execute("DELETE FROM tx_claims WHERE meeting_id=?", (mid,))
             c.execute("UPDATE meetings SET duration_ms=?, updated_at=? WHERE id=?", (duration, stamp, mid))
         else:
             c.execute(
@@ -310,6 +315,7 @@ def import_anarlog(c: sqlite3.Connection) -> int:
         if row:
             c.execute("DELETE FROM segments WHERE meeting_id=?", (mid,))
             c.execute("DELETE FROM tx_window WHERE meeting_id=?", (mid,))
+            c.execute("DELETE FROM tx_claims WHERE meeting_id=?", (mid,))
             c.execute("UPDATE meetings SET title=?, notes=?, import_summary=?, duration_ms=?, updated_at=? WHERE id=?",
                       (title, notes, summary, duration, stamp, mid))
         else:
@@ -724,6 +730,11 @@ class STTRefused(RuntimeError):
     """The transcription service rejected the request itself (e.g. 422). Splitting the audio won't help."""
 
 
+def _no_speech(r: httpx.Response) -> bool:
+    """The transcriber's 422 "No speech detected" (issue 52): a silent stretch, done with no text, never retried."""
+    return r.status_code == 422 and "no speech" in _refusal_detail(r).lower()
+
+
 def _refusal_detail(r: httpx.Response) -> str:
     try:
         detail = r.json().get("detail")
@@ -743,6 +754,8 @@ async def stt(client: httpx.AsyncClient, data: bytes, depth: int = 0, prompt: st
     try:
         form = {"mode": "meeting", **({"model": STT_MODEL} if STT_MODEL else {}), **({"prompt": prompt} if prompt else {})}
         r = await client.post(STT_URL, files={"file": ("chunk.wav", data, "audio/wav")}, data=form)
+        if _no_speech(r):
+            return ""
         if r.status_code == 422:
             raise STTRefused(f"transcriber refused the request (422): {_refusal_detail(r)}")
         if r.status_code == 502 and "no transcript" in r.text:
@@ -764,6 +777,8 @@ async def stt_words(client: httpx.AsyncClient, data: bytes, prompt: str = "") ->
     form = {"mode": "meeting", **({"model": STT_MODEL} if STT_MODEL else {}), **({"prompt": prompt} if prompt else {}),
             "response_format": "verbose_json", "timestamp_granularities[]": ["word", "segment"]}
     r = await client.post(STT_URL, files={"file": ("chunk.wav", data, "audio/wav")}, data=form)
+    if _no_speech(r):
+        return {}
     if r.status_code == 422:
         raise STTRefused(f"transcriber refused the request (422): {_refusal_detail(r)}")
     if r.status_code == 502 and "no transcript" in r.text:
@@ -858,8 +873,21 @@ def _pcm_of(path: str) -> tuple[bytes, int]:
         return w.readframes(w.getnframes()), w.getframerate()
 
 
-async def window_pass(client: httpx.AsyncClient) -> bool:
-    """Transcribe at most one ready window. Returns True when it did work."""
+# Issue 52: transcription keeps up with recording. Several stretches are in flight at once (up to STT_CONCURRENCY,
+# a few so the shared transcriber is not flooded), and a stretch that keeps failing retries on its own time instead
+# of holding back the stretches after it. A window is claimed before it is sent: the cut is fixed, the source's
+# cursor moves past it and its chunks turn 'running', so the next window can be planned at once. tx_claims remembers
+# the claimed windows, so a restart rewinds to the first one that never finished (rewind_claims) instead of losing it.
+STT_CONCURRENCY = max(1, min(8, int(os.environ.get("MEETINGS_STT_CONCURRENCY", "3") or 3)))
+STT_ATTEMPTS = 6
+
+
+def _retry_delay(attempts: int) -> float:
+    return min(300, 10 * attempts)
+
+
+def claim_window() -> dict | None:
+    """Plan and claim the next ready window of a window-mode recording, or None when none is ready."""
     now = time.time()
     with closing(db()) as c:
         groups = list(c.execute(
@@ -899,86 +927,149 @@ async def window_pass(client: httpx.AsyncClient) -> bool:
             else:
                 cut = _quietest_cut(pcm, WINDOW_MIN_CUT_MS, WINDOW_TARGET_MS)
             start_ms = max(run[0]["start_ms"], cursor_ms)
-            job = dict(meeting_id=g["meeting_id"], source=g["source"], run=[dict(k) for k in run],
-                       start_ms=start_ms, cut_ms=cut // 32, pcm=pcm[:cut], first_seq=run[0]["seq"])
-            break
-        else:
-            return False
+            end_ms = start_ms + cut // 32
+            covered = [dict(k) for k in run if k["start_ms"] + k["duration_ms"] <= end_ms + 5]
+            for k in covered:
+                c.execute("UPDATE chunks SET state='running' WHERE meeting_id=? AND source=? AND seq=?",
+                          (g["meeting_id"], g["source"], k["seq"]))
+            c.execute("INSERT INTO tx_window(meeting_id,source,cursor_ms,attempts,next_at,error) VALUES (?,?,?,0,0,NULL)"
+                      " ON CONFLICT(meeting_id,source) DO UPDATE SET cursor_ms=excluded.cursor_ms, next_at=0",
+                      (g["meeting_id"], g["source"], end_ms))
+            c.execute("INSERT OR REPLACE INTO tx_claims(meeting_id,source,start_ms,first_seq) VALUES (?,?,?,?)",
+                      (g["meeting_id"], g["source"], start_ms, run[0]["seq"]))
+            return dict(meeting_id=g["meeting_id"], source=g["source"], covered=covered,
+                        start_ms=start_ms, end_ms=end_ms, pcm=pcm[:cut], first_seq=run[0]["seq"])
+    return None
+
+
+async def run_window(client: httpx.AsyncClient, job: dict) -> None:
+    """Transcribe one claimed window, retrying a failure on its own (the windows after it go on meanwhile)."""
     failed_error = None
     marks = None
-    try:
-        text, marks = (await stt_marked(client, _wav_bytes(job["pcm"]), job["start_ms"], prompt=WINDOW_PROMPT)
-                       if len(job["pcm"]) > 9600 else ("", None))
-    except Exception as exc:  # noqa: BLE001
-        with closing(db()) as c:
-            row = c.execute("SELECT attempts FROM tx_window WHERE meeting_id=? AND source=?", (job["meeting_id"], job["source"])).fetchone()
-            attempts = (row["attempts"] if row else 0) + 1
-            log.warning("window stt failed %s/%s attempt %s: %s", job["meeting_id"], job["source"], attempts, exc)
-            if attempts < 6:
-                c.execute("INSERT INTO tx_window(meeting_id,source,cursor_ms,attempts,next_at,error) VALUES (?,?,?,?,?,?)"
-                          " ON CONFLICT(meeting_id,source) DO UPDATE SET attempts=excluded.attempts, next_at=excluded.next_at, error=excluded.error",
-                          (job["meeting_id"], job["source"], job["start_ms"], attempts, time.time() + min(300, 10 * attempts), str(exc)[:200]))
-                return True
-            text = ""  # give up on this stretch; keep the audio, move on
-            failed_error = str(exc)[:200]
-    end_ms = job["start_ms"] + job["cut_ms"]
+    attempts = 0
+    while True:
+        try:
+            text, marks = (await stt_marked(client, _wav_bytes(job["pcm"]), job["start_ms"], prompt=WINDOW_PROMPT)
+                           if len(job["pcm"]) > 9600 else ("", None))
+            break
+        except Exception as exc:  # noqa: BLE001
+            attempts += 1
+            log.warning("window stt failed %s/%s@%s attempt %s: %s", job["meeting_id"], job["source"], job["start_ms"], attempts, exc)
+            with closing(db()) as c:
+                c.execute("UPDATE tx_window SET error=? WHERE meeting_id=? AND source=?",
+                          (str(exc)[:200], job["meeting_id"], job["source"]))
+            if attempts >= STT_ATTEMPTS:
+                text = ""  # give up on this stretch; keep the audio, move on
+                failed_error = str(exc)[:200]
+                break
+            await asyncio.sleep(_retry_delay(attempts))
     with closing(db()) as c:
         if text:
-            a, b = _segment_span(job["start_ms"], end_ms, text, marks)
+            a, b = _segment_span(job["start_ms"], job["end_ms"], text, marks)
             c.execute("INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
                       (f"{job['meeting_id']}_{job['source']}_w{job['start_ms']}", job["meeting_id"], job["source"],
                        a, b, text, job["first_seq"], json.dumps(marks) if marks else None))
-        for k in job["run"]:
-            if k["start_ms"] + k["duration_ms"] <= end_ms + 5:
-                c.execute("UPDATE chunks SET state=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
-                          ("failed" if failed_error else "done", failed_error, job["meeting_id"], job["source"], k["seq"]))
-        c.execute("INSERT INTO tx_window(meeting_id,source,cursor_ms,attempts,next_at,error) VALUES (?,?,?,0,0,NULL)"
-                  " ON CONFLICT(meeting_id,source) DO UPDATE SET cursor_ms=excluded.cursor_ms, attempts=0, next_at=0, error=NULL",
-                  (job["meeting_id"], job["source"], end_ms))
-    return True
+        for k in job["covered"]:
+            c.execute("UPDATE chunks SET state=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
+                      ("failed" if failed_error else "done", failed_error, job["meeting_id"], job["source"], k["seq"]))
+        c.execute("DELETE FROM tx_claims WHERE meeting_id=? AND source=? AND start_ms=?",
+                  (job["meeting_id"], job["source"], job["start_ms"]))
+        if attempts and not failed_error:
+            c.execute("UPDATE tx_window SET error=NULL WHERE meeting_id=? AND source=?", (job["meeting_id"], job["source"]))
+
+
+def rewind_claims(c: sqlite3.Connection) -> None:
+    """After a restart: windows claimed but never finished are planned again from the first of them.
+
+    Later windows of the same source that did finish are redone too (their cut points move), so no audio is lost
+    or written twice."""
+    for g in list(c.execute("SELECT meeting_id, source, MIN(start_ms) AS start_ms, MIN(first_seq) AS first_seq"
+                            " FROM tx_claims GROUP BY meeting_id, source")):
+        mid, src, start = g["meeting_id"], g["source"], g["start_ms"]
+        c.execute("UPDATE chunks SET state='pending', error=NULL WHERE meeting_id=? AND source=? AND seq>=?",
+                  (mid, src, g["first_seq"]))
+        prefix = f"{mid}_{src}_w"
+        for (sid,) in list(c.execute("SELECT id FROM segments WHERE meeting_id=? AND source=? AND substr(id,1,?)=?",
+                                     (mid, src, len(prefix), prefix))):
+            try:
+                if int(sid[len(prefix):]) >= start:
+                    c.execute("DELETE FROM segments WHERE id=?", (sid,))
+            except ValueError:
+                continue
+        c.execute("UPDATE tx_window SET cursor_ms=?, attempts=0, next_at=0, error=NULL WHERE meeting_id=? AND source=?",
+                  (start, mid, src))
+    c.execute("DELETE FROM tx_claims")
+
+
+def claim_chunk() -> dict | None:
+    """The next due chunk of a chunk-mode recording, marked running, or None."""
+    with closing(db()) as c:
+        job = c.execute(
+            "SELECT k.* FROM chunks k JOIN meetings m ON m.id=k.meeting_id WHERE k.state='pending' AND k.next_at<=?"
+            " AND m.tx_mode<>'window' ORDER BY k.start_ms LIMIT 1", (time.time(),)
+        ).fetchone()
+        if job:
+            c.execute("UPDATE chunks SET state='running' WHERE meeting_id=? AND source=? AND seq=?",
+                      (job["meeting_id"], job["source"], job["seq"]))
+        return dict(job) if job else None
+
+
+async def run_chunk(client: httpx.AsyncClient, job: dict) -> None:
+    key = (job["meeting_id"], job["source"], job["seq"])
+    try:
+        text, marks = await stt_marked(client, Path(job["path"]).read_bytes(), job["start_ms"])
+        with closing(db()) as c:
+            if text:
+                a, b = _segment_span(job["start_ms"], job["start_ms"] + job["duration_ms"], text, marks)
+                c.execute(
+                    "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
+                    (f"{job['meeting_id']}_{job['source']}_{job['seq']}", job["meeting_id"], job["source"],
+                     a, b, text, job["seq"], json.dumps(marks) if marks else None))
+            c.execute("UPDATE chunks SET state='done', error=NULL WHERE meeting_id=? AND source=? AND seq=?", key)
+    except Exception as exc:  # noqa: BLE001
+        attempts = job["attempts"] + 1
+        state = "failed" if attempts >= STT_ATTEMPTS else "pending"
+        log.warning("stt failed %s attempt %s: %s", key, attempts, exc)
+        with closing(db()) as c:
+            c.execute("UPDATE chunks SET state=?, attempts=?, next_at=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
+                      (state, attempts, time.time() + _retry_delay(attempts), str(exc)[:200], *key))
 
 
 async def transcription_worker(stop: asyncio.Event) -> None:
+    busy: set[asyncio.Task] = set()
     async with httpx.AsyncClient(timeout=300) as client:
-        while not stop.is_set():
-            try:
-                if await window_pass(client):
-                    continue
-            except Exception as exc:  # noqa: BLE001
-                log.exception("window pass failed: %s", exc)
-            with closing(db()) as c:
-                job = c.execute(
-                    "SELECT k.* FROM chunks k JOIN meetings m ON m.id=k.meeting_id WHERE k.state='pending' AND k.next_at<=?"
-                    " AND m.tx_mode<>'window' ORDER BY k.start_ms LIMIT 1", (time.time(),)
-                ).fetchone()
-                if job:
-                    c.execute("UPDATE chunks SET state='running' WHERE meeting_id=? AND source=? AND seq=?",
-                              (job["meeting_id"], job["source"], job["seq"]))
-            if not job:
-                await maybe_finalize()
-                try:
-                    await asyncio.wait_for(stop.wait(), 1.0)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            key = (job["meeting_id"], job["source"], job["seq"])
-            try:
-                text, marks = await stt_marked(client, Path(job["path"]).read_bytes(), job["start_ms"])
-                with closing(db()) as c:
-                    if text:
-                        a, b = _segment_span(job["start_ms"], job["start_ms"] + job["duration_ms"], text, marks)
-                        c.execute(
-                            "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
-                            (f"{job['meeting_id']}_{job['source']}_{job['seq']}", job["meeting_id"], job["source"],
-                             a, b, text, job["seq"], json.dumps(marks) if marks else None))
-                    c.execute("UPDATE chunks SET state='done', error=NULL WHERE meeting_id=? AND source=? AND seq=?", key)
-            except Exception as exc:  # noqa: BLE001
-                attempts = job["attempts"] + 1
-                state = "failed" if attempts >= 6 else "pending"
-                log.warning("stt failed %s attempt %s: %s", key, attempts, exc)
-                with closing(db()) as c:
-                    c.execute("UPDATE chunks SET state=?, attempts=?, next_at=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
-                              (state, attempts, time.time() + min(300, 10 * attempts), str(exc)[:200], *key))
+        try:
+            while not stop.is_set():
+                while len(busy) < STT_CONCURRENCY:
+                    job = None
+                    try:
+                        job = claim_window()
+                        work = run_window(client, job) if job else None
+                        if not job:
+                            job = claim_chunk()
+                            work = run_chunk(client, job) if job else None
+                    except Exception as exc:  # noqa: BLE001
+                        log.exception("transcription claim failed: %s", exc)
+                    if not job:
+                        break
+                    busy.add(asyncio.create_task(work))
+                if len(busy) < STT_CONCURRENCY:
+                    try:
+                        await maybe_finalize()
+                    except Exception as exc:  # noqa: BLE001
+                        log.exception("finalize failed: %s", exc)
+                waits = [*busy, asyncio.ensure_future(stop.wait())]
+                done, _ = await asyncio.wait(waits, timeout=1.0, return_when=asyncio.FIRST_COMPLETED)
+                waits[-1].cancel()
+                for t in done & busy:
+                    busy.discard(t)
+                    if not t.cancelled() and t.exception():
+                        log.error("transcription job failed: %s", t.exception())
+        finally:
+            for t in busy:
+                t.cancel()
+            if busy:
+                await asyncio.gather(*busy, return_exceptions=True)
 
 
 _enhancing: set[str] = set()
@@ -1068,6 +1159,7 @@ async def _startup() -> None:
     global store
     store = Store(DATA)
     with closing(db()) as c:
+        rewind_claims(c)
         c.execute("UPDATE chunks SET state='pending' WHERE state='running'")
         c.execute("UPDATE meetings SET enhance_state='idle' WHERE enhance_state='running'")
     start_bg(transcription_worker(_stop))

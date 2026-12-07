@@ -7,7 +7,10 @@
 // notification (live/due-notify.mjs, issue 51).
 export const contract = 'wizard.ready-extension/1';
 
-const LIVE = new URL('live/', import.meta.url);
+// Where Recorder's screen runs, so this reads the same due list it uses (issue 51): this app's own live/ first; a box
+// whose screen still runs as a host service at /mizel-live/ (the phone app's screen path) answers there instead.
+const LIVES = [new URL('live/', import.meta.url), new URL('/mizel-live/', import.meta.url)];
+let LIVE = LIVES[0];
 const POLL_MS = 30 * 1000;           // a due meeting goes within about half a minute while the shell is open
 const RETRY_MS = 5 * 60 * 1000;      // after a failed try, wait before the next automatic one (opening the meeting in Recorder sends it at once)
 const NAMES = { private: 'Private agent' };
@@ -27,6 +30,19 @@ async function wizard(path, agent, json, headers = {}) {
   const text = await r.text(); let data = null; try { data = JSON.parse(text); } catch { /* not JSON */ }
   if (!r.ok) throw Object.assign(new Error(data?.error?.message || data?.error || `Wizard ${r.status}`), { status: r.status, body: text.slice(0, 200) });
   return data || {};
+}
+// The first place that answers a due list (an object with a `due` array) is where the claim and the result go too.
+async function dueList() {
+  let last = null;
+  for (const at of LIVES) {
+    try {
+      const r = await fetch(new URL('deliveries/due', at), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+      const data = r.ok ? await r.json().catch(() => null) : null;
+      if (data && Array.isArray(data.due)) { LIVE = at; return data; }
+      last = new Error(`Recorder ${r.status}`);
+    } catch (e) { last = e; }
+  }
+  throw last || new Error('Recorder unavailable');
 }
 // The same steps as the Recorder screen's deviceDeliver (live/web/app.js).
 export async function sendDue(meetingId, agent) {
@@ -52,7 +68,7 @@ export default function recorderReady(host) {
     if (gone || busy || !host.installed()) return;
     busy = true; last = Date.now();
     try {
-      const { due = [] } = await live('deliveries/due');
+      const { due = [] } = await dueList();
       for (const d of due) {
         if (gone) break;
         if (retryLater(d)) continue;

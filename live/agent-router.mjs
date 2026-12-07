@@ -62,6 +62,9 @@ export function transcriptPacket({ meeting, summary, note = '', agentLabel: labe
   }
   const enhanced = typeof meeting?.enhanced?.markdown === 'string' ? meeting.enhanced.markdown.replace(/[\u0000-\u0008\u000e-\u001f\u2063]/g, '').trim() : '';
   if (enhanced) lines.push('', '## Summary (Recorder)', '', enhanced.replace(/^# .*\n?/, '').trim());
+  // Summarization policy second pass (wizard-os#1389): only summaries made with the switch on carry it.
+  const extracted = typeof meeting?.enhanced?.extraction?.markdown === 'string' ? meeting.enhanced.extraction.markdown.replace(/[\u0000-\u0008\u000e-\u001f\u2063]/g, '').trim() : '';
+  if (enhanced && extracted) lines.push('', '## Decisions and action items (Recorder)', '', extracted.replace(/^(#{1,2}) /gm, '### '));
   const notes = typeof meeting?.notes === 'string' ? meeting.notes.trim() : '';
   if (notes) lines.push('', '## Notes', '', notes);
   const segments = (meeting?.segments || []).filter((s) => s?.text && s.text.trim());

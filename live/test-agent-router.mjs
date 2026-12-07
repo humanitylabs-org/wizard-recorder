@@ -47,6 +47,14 @@ test('packet: note first, memory, notes, timestamped transcript', () => {
   assert.equal(p.truncated, false);
 });
 
+test('packet: summary-policy extraction follows the summary as its own section (wizard-os#1389)', () => {
+  const meeting = { title: 'Sync', segments: [], enhanced: { markdown: 'Plain summary.', extraction: { markdown: '## Decisions\n- Ship Friday\n\n## Action items\n- [ ] Ana: book venue' } } };
+  const p = transcriptPacket({ meeting, summary: null });
+  assert.match(p.text, /## Summary \(Recorder\)\n\nPlain summary\.\n\n## Decisions and action items \(Recorder\)\n\n### Decisions\n- Ship Friday\n\n### Action items\n- \[ \] Ana: book venue/);
+  const off = transcriptPacket({ meeting: { ...meeting, enhanced: { markdown: 'Plain summary.' } }, summary: null });
+  assert.doesNotMatch(off.text, /Decisions and action items/);
+});
+
 test('packet: default instruction names the agent when no note', () => {
   const p = transcriptPacket({ meeting: { title: '', segments: [] }, summary: null, agentLabel: 'Philosopher' });
   assert.match(p.text, /\(Philosopher\)/);

@@ -29,6 +29,9 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
+import summary_policy
+from wizard_switches import switch_on
+
 VERSION = "0.2.15"
 log = logging.getLogger("meetings")
 BKK = ZoneInfo(os.environ.get("MEETINGS_TIMEZONE", "UTC"))
@@ -426,6 +429,8 @@ def meeting_detail(c: sqlite3.Connection, mid: str) -> dict[str, Any]:
                    "transcribe_failed": failed, "transcribe_error": tx_error,
                    "enhance_error": row["enhance_error"]},
              audio={"tracks": tracks})
+    if switch_on(summary_policy.SWITCH):
+        d["jobs"]["summary_policy"] = True  # the view then shows why a summary failed (wizard-os#1389)
     return d
 
 
@@ -498,7 +503,47 @@ Rules:
 - Speaker labels: 'Me' is the user's microphone, 'Them' is the other side's audio, 'Speaker' is unlabelled audio."""
 
 
+async def _summary_post(body: dict[str, Any]) -> dict[str, Any]:
+    if not LLM_URL:
+        raise RuntimeError("no summary model is set up (notes provider address is blank)")
+    async with httpx.AsyncClient(timeout=300) as client:
+        r = await client.post(LLM_URL, headers={"Authorization": f"Bearer {_llm_key()}"}, json=body)
+        r.raise_for_status()
+        return r.json()
+
+
+async def run_policy_summary(mid: str, template: str) -> None:
+    """Summary under the summarization policy (switch summary-policy, wizard-os#1389): a plain capped summary, then
+    decisions and action items as a second pass kept apart from it."""
+    with closing(db()) as c:
+        d = meeting_detail(c, mid)
+    try:
+        out = await summary_policy.summarize(
+            _summary_post, title=d["title"], started_at=d["started_at"], duration_ms=d.get("duration_ms") or 0,
+            segments=d["segments"], notes=d["notes"] or "", me=owner_name(),
+            attendees=(d.get("calendar_event") or {}).get("attendees") or None)
+        ext = out["extraction"]
+        title = ext.pop("title", "") if isinstance(ext, dict) else ""
+        md = (f"# {title}\n\n" if title else "") + out["summary"]
+        enhanced = {"template": template, "markdown": md, "created_at": now_iso(), "model": out["model"],
+                    "evidence": [], "extraction": ext, "policy": out["policy"]}
+        with closing(db()) as c:
+            row = c.execute("SELECT title, calendar_json, started_at FROM meetings WHERE id=?", (mid,)).fetchone()
+            new_title = row["title"]
+            if title and is_default_recording_title(row["title"], row["started_at"]) and not row["calendar_json"]:
+                new_title = title[:120]
+            c.execute("UPDATE meetings SET enhanced_json=?, enhance_state='idle', enhance_error=NULL, title=?, updated_at=? WHERE id=?",
+                      (json.dumps(enhanced), new_title, now_iso(), mid))
+            reindex(c, mid)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("policy summary failed for %s", mid)
+        with closing(db()) as c:
+            c.execute("UPDATE meetings SET enhance_state='error', enhance_error=? WHERE id=?", (str(exc)[:300], mid))
+
+
 async def run_enhance(mid: str, template: str) -> None:
+    if switch_on(summary_policy.SWITCH):
+        return await run_policy_summary(mid, template)
     with closing(db()) as c:
         d = meeting_detail(c, mid)
     try:
@@ -538,14 +583,18 @@ async def run_enhance(mid: str, template: str) -> None:
             c.execute("UPDATE meetings SET enhance_state='error', enhance_error=? WHERE id=?", (str(exc)[:300], mid))
 
 
+def owner_name() -> str:
+    name = " ".join(os.environ.get("MEETINGS_OWNER_NAME", "").split())[:60]
+    return re.sub(r"[^\w .'-]", "", name).strip()
+
+
 def owner_identity_prompt() -> str:
     """Name the recording owner in notes and answers (install setting MEETINGS_OWNER_NAME).
 
     Blank (the default) keeps the plain 'Me' wording. The name comes from the install,
     never from code, so every WizardOS box names its own owner.
     """
-    name = " ".join(os.environ.get("MEETINGS_OWNER_NAME", "").split())[:60]
-    name = re.sub(r"[^\w .'-]", "", name).strip()
+    name = owner_name()
     if not name:
         return ""
     return (f"\nThe recording owner is {name}. 'Me' lines are {name}'s microphone. "
@@ -1396,6 +1445,8 @@ async def export_md(mid: str):
     parts = [f"# {d['title']}", f"*{d['started_at']}*", ""]
     if d["enhanced"]:
         parts += ["## Notes", d["enhanced"]["markdown"].replace(USER_MARK, ""), ""]
+        if (d["enhanced"].get("extraction") or {}).get("markdown"):
+            parts += ["## Decisions and action items", d["enhanced"]["extraction"]["markdown"], ""]
     elif d["notes"]:
         parts += ["## My notes", d["notes"], ""]
     if d["segments"]:

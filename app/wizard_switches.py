@@ -20,7 +20,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 # Live screen (issue #1) and laughter markers (issue #34) are on for everyone now; their switches are gone.
-SWITCHES = []
+SWITCHES = [
+    {'id': 'summary-policy', 'name': 'Short plain summaries',
+     'description': 'A finished recording\'s summary follows the WizardOS summarization policy: one plain summary of at '
+                    'most 200, 300 or 400 words (by length) on GLM 5.3 that says whether anything was decided and who '
+                    'committed to what, with decisions, ideas and action items listed separately below it.',
+     'default': False, 'issues': ['humanitylabs-org/wizard-os#1389']},
+]
 CONTRACT = 'wizard.app-switches/1'
 _LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}
 _lock = threading.Lock()

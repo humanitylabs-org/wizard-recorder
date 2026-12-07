@@ -88,6 +88,14 @@
     },
     {
       "type": "text",
+      "label": "Recording summary model (optional)",
+      "env_variable": "MEETINGS_SUMMARY_MODEL",
+      "required": false,
+      "default": "glm-5-3",
+      "hint": "Model for the summary of a finished recording when Short plain summaries is on: glm-5-3 (default), kimi-k3-1-pro or deepseek-v4-1-flash."
+    },
+    {
+      "type": "text",
       "label": "Your main agent's name (optional)",
       "env_variable": "MIZEL_AGENT_NAME",
       "required": false,

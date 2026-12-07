@@ -63,7 +63,8 @@ def node_env(data: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if k in (
         'PATH', 'LANG', 'TZ', 'TINFOIL_API_KEY', 'MIZEL_LIVE_REALTIME_MODEL', 'MIZEL_LIVE_SUMMARY_MODEL',
         'MIZEL_AGENT_NAME', 'MEETINGS_OWNER_NAME', 'MEETINGS_TIMEZONE', 'WIZARD_API_URL', 'WIZARD_ORB_API_URL',
-        'WIZARD_AGENTS_URL', 'WIZARD_ORB_QUEUE_DB', 'MIZEL_DEFAULT_AGENT', 'MIZEL_LIVE_DRY', 'MIZEL_LIVE_DRY_AGENTS')}
+        'WIZARD_AGENTS_URL', 'WIZARD_ORB_QUEUE_DB', 'MIZEL_DEFAULT_AGENT', 'MIZEL_LIVE_DRY', 'MIZEL_LIVE_DRY_AGENTS',
+        'MIZEL_NOTIFICATIONS_URL', 'MIZEL_NOTIFY_AFTER_MS')}
     for k in [k for k, v in env.items() if not str(v).strip()]:
         env.pop(k)
     key = (os.environ.get('WIZARD_AGENT_KEY') or '').strip()

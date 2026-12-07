@@ -2025,6 +2025,8 @@ async function sendOpenedDelivery() {
   }
 }
 void sendOpenedDelivery().finally(() => void pumpDeliveries());
+// Recorder's own https address for the tap link of the phone notification a waiting recording gets (issue 51).
+if (location.protocol === 'https:' && /\/live\/$/.test(location.pathname)) void api('deliveries/base', { method: 'POST', json: { base: new URL('../', location.href).href } }).catch(() => {});
 setInterval(() => { void pumpDeliveries(); if (state.current && !els.docRoute.hidden) void renderRoute(state.current); }, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void pumpDeliveries(); });
 function openManualAsk(meetingId) {

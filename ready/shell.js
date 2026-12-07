@@ -3,7 +3,8 @@
 // device. This keeps sending them while the shell is open, without the Recorder screen (issue 29): it reads
 // live/deliveries/due, claims one (the server's lease means two devices never both send), opens the thread and run
 // through the same /wizard/hermes path the Recorder screen uses, and reports the result. A delivery that still waits
-// after 10 minutes is one item in Ready through Recorder's inbox feed (app/server.py /api/inbox).
+// after 10 minutes is one item in Ready through Recorder's inbox feed (app/server.py /api/inbox) and one phone
+// notification (live/due-notify.mjs, issue 51).
 export const contract = 'wizard.ready-extension/1';
 
 const LIVE = new URL('live/', import.meta.url);
@@ -61,6 +62,9 @@ export default function recorderReady(host) {
     } catch { /* Recorder or the network is away: next tick */ }
     finally { busy = false; }
   }
+  // Recorder's own https address: the tap link of the phone notification a waiting recording gets (issue 51).
+  const base = new URL('./', import.meta.url);
+  if (base.protocol === 'https:') void live('deliveries/base', { base: base.href }).catch(() => {});
   const onVisible = () => { if (document.visibilityState === 'visible') void pump(); };
   document.addEventListener('visibilitychange', onVisible);
   timer = setInterval(() => void pump(), POLL_MS);

@@ -6,9 +6,13 @@ import assert from 'node:assert/strict';
 const calls = [];
 let due = [], failRun = false, claimStatus = 200;
 const json = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+let ownLiveDown = false, hostDue = null; const raw = [];
 globalThis.fetch = async (url, opts = {}) => {
   const u = String(url), body = opts.body ? JSON.parse(opts.body) : null;
+  raw.push(u);
+  if (ownLiveDown && u.includes('/ready/live/')) return json(502, { error: 'Bad gateway' });
   calls.push({ u: u.replace(/^.*?(live\/|\/wizard\/hermes)/, '$1'), method: opts.method || 'GET', body, headers: opts.headers || {} });
+  if (hostDue && u.endsWith('/mizel-live/deliveries/due')) return json(200, { due: hostDue });
   if (u.endsWith('live/deliveries/due')) return json(200, { due });
   if (u.endsWith('live/deliveries/claim')) return claimStatus === 200 ? json(200, { sendId: 'send_1', agent: body.agent, title: 'Recorder · Weekly sync → Private agent', text: 'transcript' }) : json(claimStatus, { error: 'Another device is sending it' });
   if (u.endsWith('live/deliveries/result')) { due = due.filter((d) => d.meetingId !== 'mt_a' || body.error); return json(200, { send: { status: body.error ? 'failed' : 'sent' } }); }
@@ -79,4 +83,24 @@ test('a lost race (409) or an uninstalled app sends nothing more', async () => {
   assert.equal(calls.length, 0);
   y.dispose();
   globalThis.setInterval = realSetInterval; globalThis.clearInterval = realClearInterval;
+});
+
+test('a box whose screen runs as a host service at /mizel-live/: the same list, claim and result go there (issue 51)', async () => {
+  calls.length = 0; raw.length = 0; ownLiveDown = true; failRun = false; claimStatus = 200;
+  due = [{ meetingId: 'mt_a', agent: 'private', at: new Date().toISOString(), failedAt: null, sending: false }];
+  const x = mod.default(host);
+  x.poll(); await settle();
+  const paths = raw.filter((u) => !u.includes('/wizard/hermes')).map((u) => new URL(u).pathname.replace(/^.*\/(ready\/live|mizel-live)\//, '$1/'));
+  assert.deepEqual(paths, ['ready/live/deliveries/due', 'mizel-live/deliveries/due', 'mizel-live/deliveries/claim', 'mizel-live/deliveries/result']);
+  x.dispose(); ownLiveDown = false;
+});
+
+test('an empty list in the app own live/ does not hide recordings waiting at /mizel-live/ (issue 51)', async () => {
+  calls.length = 0; raw.length = 0; failRun = false; claimStatus = 200; due = [];
+  hostDue = [{ meetingId: 'mt_a', agent: 'private', at: new Date().toISOString(), failedAt: null, sending: false }];
+  const x = mod.default(host);
+  x.poll(); await settle();
+  const paths = raw.filter((u) => !u.includes('/wizard/hermes')).map((u) => new URL(u).pathname.replace(/^.*\/(ready\/live|mizel-live)\//, '$1/'));
+  assert.deepEqual(paths.filter((p) => !p.endsWith('deliveries/base')), ['ready/live/deliveries/due', 'mizel-live/deliveries/due', 'mizel-live/deliveries/claim', 'mizel-live/deliveries/result']);
+  x.dispose(); hostDue = null;
 });

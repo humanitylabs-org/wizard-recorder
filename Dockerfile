@@ -18,7 +18,7 @@ COPY app/models /app/models
 COPY ready /app/ready
 COPY --from=live /usr/local/bin/node /usr/local/bin/node
 COPY --from=live /live/node_modules /live/node_modules
-COPY live/package.json live/server.mjs live/provider.js live/agent-router.mjs live/orb-authority.mjs live/orb-events.mjs live/owner-identity.mjs /live/
+COPY live/package.json live/server.mjs live/provider.js live/agent-router.mjs live/orb-authority.mjs live/orb-events.mjs live/owner-identity.mjs live/due-notify.mjs /live/
 COPY live/web /live/web
 RUN chmod -R a+rX,go-w /app /live
 USER 1000:1000

@@ -10,6 +10,7 @@ import { TinfoilProvider, parseSummaryDelta } from './provider.js';
 import { OrbEvents, discussionMarkdown } from './orb-events.mjs';
 import { queueAuthority, threadMessages } from './orb-authority.mjs';
 import { MAIN_AGENT, MAIN_AGENT_NAME, TIME_ZONE, publicAgents, validAgentId, transcriptPacket, threadTitle } from './agent-router.mjs';
+import * as dueNotify from './due-notify.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.HOME || HERE;
@@ -320,6 +321,31 @@ async function pruneDue() {
     catch { /* service unreachable: keep it, next tick */ }
   }
 }
+// A recording still unsent after 10 minutes: one phone notification through the Notifications app (issue 51).
+const NOTIFY_URL = process.env.MIZEL_NOTIFICATIONS_URL || 'http://notifications:8080/mcp';
+const NOTIFY_AFTER_MS = Number.isFinite(Number(process.env.MIZEL_NOTIFY_AFTER_MS)) && Number(process.env.MIZEL_NOTIFY_AFTER_MS) > 0 ? Number(process.env.MIZEL_NOTIFY_AFTER_MS) : dueNotify.NOTIFY_AFTER_MS;
+const DUE_LABELS = { private: 'Private agent' };
+let notifying = false;   // one pass at a time, so a slow post never makes a second notification
+async function notifyWaiting() {
+  if (notifying) return;
+  notifying = true;
+  try { await notifyPass(); } finally { notifying = false; }
+}
+async function notifyPass() {
+  const now = Date.now();
+  for (const mid of dueNotify.waiting(state.due, { now, afterMs: NOTIFY_AFTER_MS, delivered: state.delivered || {}, leases: state.leases || {} })) {
+    const d = state.due[mid];
+    let title = '';
+    try { const r = await fetch(`http://${UP.host}:${UP.port}${UP.base}/api/meetings/${encodeURIComponent(mid)}`, { signal: AbortSignal.timeout(10000) }); if (r.ok) title = (await r.json()).title || ''; } catch { /* the title is optional */ }
+    const args = dueNotify.notifyArgs({ meetingId: mid, title, agentLabel: DUE_LABELS[d.agent] || d.agent, base: state.appBase });
+    let ok = false, why = '';
+    try { ok = await dueNotify.post(NOTIFY_URL, args); if (!ok) why = 'not taken'; } catch (e) { why = String(e?.cause?.code || e?.message || e).slice(0, 120); }
+    if (!state.due?.[mid] || state.delivered?.[mid]) continue;   // sent while we posted
+    if (ok) { state.due[mid].notifiedAt = new Date().toISOString(); delete state.due[mid].notifyFailedAt; save(); logEvent('finish.notified', { meetingId: mid, agent: d.agent, link: !!args.link }); }
+    else { const first = !state.due[mid].notifyFailedAt; state.due[mid].notifyFailedAt = new Date().toISOString(); save(); if (first) logEvent('finish.notify_failed', { meetingId: mid, error: why }); }
+  }
+}
+setInterval(() => void notifyWaiting().catch((e) => logEvent('finish.notify_failed', { error: String(e?.message || e).slice(0, 200) })), FINISH_POLL_MS).unref();
 setInterval(() => void deliverFinished().then(pruneDue).catch((e) => logEvent('finish.error', { error: String(e?.message || e).slice(0, 200) })), FINISH_POLL_MS).unref();
 
 const publicSend = (x) => ({ id: x.id, meetingId: x.meetingId, agent: x.agent, agentLabel: x.agentLabel, note: x.note || '', status: x.status, error: x.error || null,
@@ -751,6 +777,14 @@ const server = http.createServer(async (req, res) => {
     const due = Object.entries(state.due || {}).filter(([mid, d]) => d.agent && d.agent !== 'none' && !state.delivered?.[mid])
       .map(([mid, d]) => ({ meetingId: mid, agent: d.agent, at: d.at || null, failedAt: d.failedAt || null, error: d.error || null, sending: !!(state.leases?.[mid] && Date.now() - state.leases[mid].at < 120000) }));
     return sendRaw(res, 200, JSON.stringify({ due }), 'application/json');
+  }
+  // Recorder's own https address, from the screen or the Ready extension: the tap link of the phone notification (issue 51).
+  if (p === '/deliveries/base' && req.method === 'POST') {
+    if (!req.headers.origin || !PUBLIC_ORIGINS.has(req.headers.origin)) return sendRaw(res, 403, 'forbidden');
+    const msg = await readSmallJson(req, 2000); const base = dueNotify.cleanBase(msg?.base);
+    if (!base) return sendRaw(res, 400, JSON.stringify({ error: 'https address required' }), 'application/json');
+    if (state.appBase !== base) { state.appBase = base; save(); }
+    return sendRaw(res, 200, JSON.stringify({ ok: true }), 'application/json');
   }
   if (p === '/deliveries/claim' && req.method === 'POST') {
     if (!req.headers.origin || !PUBLIC_ORIGINS.has(req.headers.origin)) return sendRaw(res, 403, 'forbidden');

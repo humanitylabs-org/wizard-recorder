@@ -22,4 +22,5 @@
 !live/orb-authority.mjs
 !live/orb-events.mjs
 !live/owner-identity.mjs
+!live/due-notify.mjs
 !live/web

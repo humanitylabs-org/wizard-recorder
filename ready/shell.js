@@ -31,17 +31,23 @@ async function wizard(path, agent, json, headers = {}) {
   if (!r.ok) throw Object.assign(new Error(data?.error?.message || data?.error || `Wizard ${r.status}`), { status: r.status, body: text.slice(0, 200) });
   return data || {};
 }
-// The first place that answers a due list (an object with a `due` array) is where the claim and the result go too.
+// The first place whose due list has something in it is where the claim and the result go too; an empty or stale
+// list in one place never hides recordings waiting in the other.
 async function dueList() {
-  let last = null;
+  let last = null, empty = null;
   for (const at of LIVES) {
     try {
       const r = await fetch(new URL('deliveries/due', at), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
       const data = r.ok ? await r.json().catch(() => null) : null;
-      if (data && Array.isArray(data.due)) { LIVE = at; return data; }
+      if (data && Array.isArray(data.due)) {
+        if (data.due.length) { LIVE = at; return data; }
+        if (!empty) empty = { at, data };
+        continue;
+      }
       last = new Error(`Recorder ${r.status}`);
     } catch (e) { last = e; }
   }
+  if (empty) { LIVE = empty.at; return empty.data; }
   throw last || new Error('Recorder unavailable');
 }
 // The same steps as the Recorder screen's deviceDeliver (live/web/app.js).

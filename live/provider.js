@@ -30,6 +30,11 @@ export class TinfoilProvider {
     try { return await this.summarizeOnce(input); }
     catch (e) { if (this.refresh(e)) return this.summarizeOnce(input); throw e; }
   }
+  // The Recorder's own summaries and Ask (wizard-recorder#46): one chat-completions call through the same attested client.
+  async chat(body) {
+    try { return await this.client.chat.completions.create(body); }
+    catch (e) { if (this.refresh(e)) return this.client.chat.completions.create(body); throw e; }
+  }
   async summarizeOnce(input) {
     const response = await this.client.chat.completions.create({
       model: this.summaryModel, response_format: { type: 'json_object' }, temperature: 0,

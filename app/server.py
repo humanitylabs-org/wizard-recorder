@@ -42,8 +42,9 @@ WEB = Path(os.environ.get("MEETINGS_WEB_DIR", Path(__file__).resolve().parent.pa
 STT_URL = os.environ.get("MEETINGS_STT_URL", os.environ.get("TRANSCRIPTION_URL", ""))
 # OpenAI-style transcription endpoints (the shared Transcriber/speaches) require `model`.
 STT_MODEL = os.environ.get("MEETINGS_STT_MODEL", os.environ.get("TRANSCRIPTION_MODEL", "")).strip()
-LLM_URL = os.environ.get("MEETINGS_LLM_URL", "")
-LLM_MODEL = os.environ.get("MEETINGS_LLM_MODEL", "glm-5-3")
+# The store compose passes these as blank strings, so a blank value counts as unset (wizard-recorder#46).
+LLM_URL = (os.environ.get("MEETINGS_LLM_URL") or "").strip()
+LLM_MODEL = (os.environ.get("MEETINGS_LLM_MODEL") or "").strip() or "glm-5-3"
 LLM_FAST_MODEL = os.environ.get("MEETINGS_LLM_FAST_MODEL", "glm-5-3-flash")
 MIZEL_EXPORTS = Path(os.environ.get("MEETINGS_MIZEL_EXPORTS", DATA / "imports/mizel"))
 ANARLOG_MEETINGS = Path(os.environ.get("MEETINGS_ANARLOG_DIR", DATA / "imports/anarlog"))
@@ -59,7 +60,49 @@ SOURCE_LABEL = {"me": "Me", "them": "Them", "mixed": "Speaker"}
 
 
 def _llm_key() -> str:
-    return os.environ.get("MEETINGS_LLM_KEY", os.environ.get("TINFOIL_API_KEY", ""))
+    return (os.environ.get("MEETINGS_LLM_KEY") or "").strip() or (os.environ.get("TINFOIL_API_KEY") or "").strip()
+
+
+NO_SUMMARY_MODEL = "No summary model is set up: add your Tinfoil key (Live words key) in Recorder's settings."
+
+
+def summary_route() -> str:
+    """Where summaries and Ask go (wizard-recorder#46): an owner-set MEETINGS_LLM_URL wins; otherwise the Tinfoil key the
+    install form already asks for, through the live screen's Tinfoil SDK client (enclave checked before anything is
+    sent); otherwise nowhere, and the Summary tab says so."""
+    if LLM_URL:
+        return "direct"
+    if (os.environ.get("TINFOIL_API_KEY") or "").strip():
+        return "tinfoil"
+    return ""
+
+
+async def llm_post(body: dict[str, Any], timeout: float = 300) -> dict[str, Any]:
+    """POST one chat-completions body to the summary model and return its JSON answer."""
+    route = summary_route()
+    if not route:
+        raise RuntimeError(NO_SUMMARY_MODEL)
+    if route == "direct":
+        url, key = LLM_URL, _llm_key()
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+    else:
+        if not await live_screen.runner.ensure(DATA):
+            raise RuntimeError("the private model is not reachable: the Recorder's Tinfoil service did not start ("
+                               + (", ".join(live_screen.missing()) or live_screen.runner.error or "unknown") + ")")
+        url = f"http://127.0.0.1:{live_screen.port()}{live_screen.INTERNAL_CHAT}"
+        headers = {live_screen.INTERNAL_HEADER: live_screen.INTERNAL_TOKEN}
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(url, headers=headers, json=body)
+    if r.status_code >= 400:
+        try:
+            detail = str(r.json().get("error") or "")
+        except Exception:  # noqa: BLE001
+            detail = r.text
+        detail = re.sub(rf"^{r.status_code}\s*", "", detail.strip()).rstrip(".")
+        raise RuntimeError(f"The summary model could not be reached ({r.status_code}: {detail[:200]}). "
+                           + ("Check your Tinfoil key (Live words key) and its credit in Recorder's settings."
+                              if route == "tinfoil" else "Check the summary model address and key."))
+    return r.json()
 
 
 def now_iso() -> str:
@@ -443,13 +486,10 @@ async def llm(messages: list[dict[str, str]], *, model: str | None = None, max_t
     and raise rather than ever returning an empty answer."""
     budget = max_tokens + 6000
     for attempt in range(2):
-        async with httpx.AsyncClient(timeout=timeout + 60 * attempt) as client:
-            r = await client.post(LLM_URL, headers={"Authorization": f"Bearer {_llm_key()}"}, json={
-                "model": model or LLM_MODEL, "messages": messages, "max_tokens": budget, "temperature": 0.2,
-                "reasoning_effort": "low",
-            })
-            r.raise_for_status()
-            data = r.json()
+        data = await llm_post({
+            "model": model or LLM_MODEL, "messages": messages, "max_tokens": budget, "temperature": 0.2,
+            "reasoning_effort": "low",
+        }, timeout=timeout + 60 * attempt)
         ch = data["choices"][0]
         text = re.sub(r"<think>.*?</think>", "", ch["message"].get("content") or "", flags=re.S).strip()
         if text:
@@ -504,12 +544,7 @@ Rules:
 
 
 async def _summary_post(body: dict[str, Any]) -> dict[str, Any]:
-    if not LLM_URL:
-        raise RuntimeError("no summary model is set up (notes provider address is blank)")
-    async with httpx.AsyncClient(timeout=300) as client:
-        r = await client.post(LLM_URL, headers={"Authorization": f"Bearer {_llm_key()}"}, json=body)
-        r.raise_for_status()
-        return r.json()
+    return await llm_post(body, timeout=300)
 
 
 async def run_policy_summary(mid: str, template: str) -> None:
@@ -1409,8 +1444,8 @@ async def enhance(mid: str, request: Request):
 
 @app.post("/api/meetings/{mid}/ask")
 async def ask_meeting(mid: str, request: Request):
-    if not LLM_URL:
-        raise HTTPException(503, "Notes provider is not configured")
+    if not summary_route():
+        raise HTTPException(503, NO_SUMMARY_MODEL)
     body = await request.json()
     q = str(body.get("question", "")).strip()[:2000]
     if not q:
@@ -1425,8 +1460,8 @@ async def ask_meeting(mid: str, request: Request):
 
 @app.post("/api/ask")
 async def ask_everything(request: Request):
-    if not LLM_URL:
-        raise HTTPException(503, "Notes provider is not configured")
+    if not summary_route():
+        raise HTTPException(503, NO_SUMMARY_MODEL)
     body = await request.json()
     q = str(body.get("question", "")).strip()[:2000]
     if not q:

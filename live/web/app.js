@@ -772,7 +772,7 @@ function renderEnhanced(m) {
   }
   if (!m.enhanced) {
     replace(box, h('div', { class: 'w-notice is-danger' }, h('span', { class: 'msg', text: 'Summary didn’t finish.' }),
-      m.jobs?.summary_policy && m.jobs?.enhance_error && h('span', { class: 'msg enh-error', text: m.jobs.enhance_error }),
+      m.jobs?.enhance_error && h('span', { class: 'msg enh-error', text: m.jobs.enhance_error }),
       h('button', { class: 'w-btn w-btn-sm w-btn-primary', type: 'button', text: 'Try again', onclick: () => runEnhance(m, state.pendingTemplate || 'general') })));
     return;
   }

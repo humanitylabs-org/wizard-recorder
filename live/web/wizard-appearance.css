@@ -24,9 +24,11 @@
 html[data-wz-hosted], html[data-wz-hosted] body, html[data-wz-hosted] .app, html[data-wz-hosted] .main,
 html[data-wz-hosted] .side { background: var(--wz-canvas); }
 @media (min-width: 761px) { html[data-wz-hosted] .side { background: var(--wz-surface); } }
-/* Bars: window material with blur. */
+/* Bars: the window tint over a solid panel, never see-through (James, 28 Oct 2026; wizard-recorder#50): the shell's
+ * canvas/surface tokens are transparent, so text scrolling under a bar must not show through it. */
 html[data-wz-hosted] :is(.doc-toolbar, .side-foot) {
-  background: var(--mz-bar); -webkit-backdrop-filter: saturate(160%) blur(14px); backdrop-filter: saturate(160%) blur(14px);
+  background: linear-gradient(var(--mz-bar), var(--mz-bar)), var(--wz-panel, var(--wz-base));
+  -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 @media (min-width: 761px) { html[data-wz-hosted] .side-foot { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 html[data-wz-hosted] .composer:not(.inline) { background: none; }

@@ -18,8 +18,11 @@ jobs:
           python-version: '3.12'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: python3 scripts/check_release.py
-      - run: python3 -m pip install -r app/requirements.txt pytest
+      - run: python3 -m pip install -r app/requirements.txt pytest playwright==1.56.0
+      - run: python3 -m playwright install --with-deps --only-shell chromium
       - run: python3 -m pytest tests -q
+        env:
+          MIZEL_REQUIRE_BROWSER: '1'
       - run: python3 -m compileall -q app scripts start.py tests
   reuse:
     if: github.event_name == 'pull_request'

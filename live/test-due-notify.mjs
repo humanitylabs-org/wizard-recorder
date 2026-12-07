@@ -23,17 +23,17 @@ test('only a recording that waited 10 minutes, unsent, not notified and not bein
 });
 
 test('the item says what waits, is tagged for Recorder, and its tap sends that meeting', () => {
-  const a = notifyArgs({ meetingId: 'mt_abc', title: 'Weekly sync', agentLabel: 'Private agent', base: 'https://box.tail1.ts.net/mizel/' });
+  const a = notifyArgs({ meetingId: 'mt_abc', title: 'Weekly sync', agentLabel: 'Private agent', base: 'https://wizard.example.com/mizel/' });
   assert.equal(a.title, 'Meeting ready to send to Private agent');
   assert.match(a.message, /Weekly sync.*hasn’t reached your Private agent yet/);
   assert.equal(a.app, 'mizel');
-  assert.equal(a.link, 'https://box.tail1.ts.net/mizel/live/?send=mt_abc#/m/mt_abc');
+  assert.equal(a.link, 'https://wizard.example.com/mizel/live/?send=mt_abc#/m/mt_abc');
   assert.equal(notifyArgs({ meetingId: 'mt_abc', title: 'x', agentLabel: 'Private agent' }).link, undefined, 'no address yet: a tap opens Recorder');
 });
 
 test('only a plain https address is kept as the tap link base', () => {
-  assert.equal(cleanBase('https://box.ts.net/mizel/'), 'https://box.ts.net/mizel/');
-  assert.equal(cleanBase('https://box.ts.net:8443/mizel/live/index.html'), 'https://box.ts.net:8443/mizel/live/');
+  assert.equal(cleanBase('https://wizard.example.com/mizel/'), 'https://wizard.example.com/mizel/');
+  assert.equal(cleanBase('https://wizard.example.com:8443/mizel/live/index.html'), 'https://wizard.example.com:8443/mizel/live/');
   for (const bad of ['http://box/mizel/', 'https://u:p@box/', 'https://box/?q=1', 'https://box/#x', 'javascript:alert(1)', 42, '']) assert.equal(cleanBase(bad), null, String(bad));
 });
 

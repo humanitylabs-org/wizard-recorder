@@ -16,7 +16,7 @@ export const RETRY_MS = 5 * 60 * 1000;          // a post the Notifications app 
 const MEETING_ID = /^[A-Za-z0-9_-]{3,64}$/;
 const clip = (text, max) => { const t = String(text ?? '').replace(/\s+/g, ' ').trim(); return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`; };
 
-/** Recorder's own address as the page sees it (e.g. https://box.ts.net/mizel/), or null. Only plain https, no user,
+/** Recorder's own address as the page sees it (e.g. https://wizard.example.com/mizel/), or null. Only plain https, no user,
  * query or fragment; the path always ends with '/'. */
 export function cleanBase(value) {
   if (typeof value !== 'string' || value.length > 500 || /[\s\u0000-\u001f]/.test(value)) return null;

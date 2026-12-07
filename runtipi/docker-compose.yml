@@ -22,6 +22,7 @@ services:
       MEETINGS_LLM_URL: ${MEETINGS_LLM_URL:-}
       MEETINGS_LLM_MODEL: ${MEETINGS_LLM_MODEL:-}
       MEETINGS_LLM_KEY: ${MEETINGS_LLM_KEY:-}
+      MEETINGS_SUMMARY_MODEL: ${MEETINGS_SUMMARY_MODEL:-glm-5-3}
       WIZARD_DELIVERY_URL: ${WIZARD_DELIVERY_URL:-}
       WIZARD_DELIVERY_TOKEN: ${WIZARD_DELIVERY_TOKEN:-}
       # Live screen (issue #1). All optional; blank keeps it unconfigured.

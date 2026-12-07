@@ -750,6 +750,18 @@ function renderReviewNotes(m) {
   if (review) replace(els.notesActions, h('button', { class: 'w-btn w-btn-sm', type: 'button', text: state.notes.editing ? (state.notes.saving ? 'Saving…' : 'Done') : 'Edit notes', disabled: state.notes.saving,
     onclick: async () => { if (!state.notes.editing) { state.notes.editing = true; renderBody(m); els.notepad.focus(); return; } await saveNotes(); if (state.notes.dirty || state.notes.saving || state.notes.conflict) return; state.notes.editing = false; renderBody(state.current); } }));
 }
+// Summarization policy (switch summary-policy, wizard-os#1389): decisions, ideas and action items come from a second
+// pass and are shown apart from the summary. Summaries made without the switch carry no extraction and show nothing here.
+function extractionSection(ext) {
+  if (!ext || typeof ext !== 'object') return null;
+  if (typeof ext.markdown === 'string' && ext.markdown.trim()) {
+    return h('section', { class: 'enh-extract', 'aria-label': 'Decisions and action items' },
+      h('div', { class: 'enh-extract-title', text: 'Decisions and action items' }),
+      h('div', { class: 'w-prose md', html: md(ext.markdown, { shift: 1 }) }));
+  }
+  if (ext.error) return h('div', { class: 'w-notice is-warn enh-extract' }, h('span', { class: 'msg', text: `Decisions and action items didn’t finish: ${ext.error}` }));
+  return null;
+}
 function renderEnhanced(m) {
   const box = els.enhanced;
   if (m.jobs?.enhance === 'running') {
@@ -760,6 +772,7 @@ function renderEnhanced(m) {
   }
   if (!m.enhanced) {
     replace(box, h('div', { class: 'w-notice is-danger' }, h('span', { class: 'msg', text: 'Summary didn’t finish.' }),
+      m.jobs?.summary_policy && m.jobs?.enhance_error && h('span', { class: 'msg enh-error', text: m.jobs.enhance_error }),
       h('button', { class: 'w-btn w-btn-sm w-btn-primary', type: 'button', text: 'Try again', onclick: () => runEnhance(m, state.pendingTemplate || 'general') })));
     return;
   }
@@ -770,6 +783,7 @@ function renderEnhanced(m) {
   replace(box,
     hasYours && h('div', { class: 'legend' }, h('span', { class: 'k-yours' }, h('i'), 'Your notes'), h('span', { class: 'k-ai' }, h('i'), 'Added by Recorder')),
     h('div', { class: 'w-prose md marks', html: md(src, { marks: true, evidence: true, shift: 1 }) }),
+    extractionSection(m.enhanced.extraction),
     h('div', { class: 'enh-foot' }, icon('spark'), 'Summary', m.enhanced.created_at && `· ${relTime(m.enhanced.created_at)}`, nCites ? `· ${pluralize(nCites, 'source')} — hover a number to preview, click to jump` : null), discussionSection(m.id));
 }
 

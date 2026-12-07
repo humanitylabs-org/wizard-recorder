@@ -3,7 +3,8 @@
 Real uvicorn + real Node (dry mode, the Private agent not visible to the server, as on a box): a finished meeting
 becomes due; the shell's Ready extension (ready.json + content-addressed shell.js) is served; two devices claiming at
 once never both send; a failed try is remembered; a meeting that waits too long is one inbox item for Ready; a deleted
-recording drops out of due.
+recording drops out of due. A recording still waiting after MIZEL_NOTIFY_AFTER_MS posts exactly one phone notification
+to the Notifications app (issue 51).
 """
 import concurrent.futures
 import hashlib
@@ -11,7 +12,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -33,7 +36,33 @@ def wait_for(fn, timeout=30, step=0.25):
 
 
 @pytest.fixture
-def recorder(tmp_path):
+def notify_box():
+    """A Notifications app's MCP door: records each `notify` call and answers like the real one."""
+    calls = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            calls.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0))))
+            out = b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"sent"}]}}\n\n'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{srv.server_address[1]}/mcp', calls
+    finally:
+        srv.shutdown()
+
+
+@pytest.fixture
+def recorder(tmp_path, notify_box):
     if not node_ready():
         pytest.skip('node >= 22 with live/ dependencies not available')
     app_port, live_port = free_port(), free_port()
@@ -41,6 +70,7 @@ def recorder(tmp_path):
            'MIZEL_LIVE_DRY_AGENTS': json.dumps([{'id': 'hermes', 'label': 'Wizard'}]), 'MIZEL_FINISH_POLL_MS': '500',
            'MEETINGS_FINAL_SEQ_WAIT_S': '0', 'MIZEL_LIVE_PORT': str(live_port), 'MIZEL_LIVE_UPSTREAM_PORT': str(app_port),
            'MEETINGS_INBOX_AFTER_S': '0', 'TRANSCRIPTION_URL': 'http://fixture/v1/audio/transcriptions',
+           'MIZEL_NOTIFICATIONS_URL': notify_box[0], 'MIZEL_NOTIFY_AFTER_MS': '4000',
            'PYTHONPATH': str(ROOT / 'app')}
     srv = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'server:app', '--host', '127.0.0.1', '--port', str(app_port)],
                            cwd=ROOT / 'app', env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -142,3 +172,45 @@ def test_deleted_recordings_drop_out_of_due(recorder):
         assert r.status_code == 410, r.text
     assert b not in [d['meetingId'] for d in httpx.get(base + '/live/deliveries/due').json()['due']]
     assert not httpx.get(base + '/api/inbox').json()['items']
+
+
+def notes_for(calls, mid):
+    return [c['params']['arguments'] for c in calls
+            if c.get('params', {}).get('name') == 'notify' and mid in json.dumps(c['params']['arguments'])]
+
+
+def test_waiting_recording_notifies_the_phone_once(recorder, notify_box):
+    base, (_, calls) = recorder, notify_box
+    ok = httpx.post(base + '/live/deliveries/base', json={'base': 'https://wizard.example.com/mizel/'}, headers={'Origin': base})
+    assert ok.status_code == 200
+    mid, _ = finished(base, 'Standup notify')
+    got = wait_for(lambda: notes_for(calls, mid), 30)
+    assert got, 'a recording still unsent after the wait gets a phone notification'
+    time.sleep(3)   # several more ticks (MIZEL_FINISH_POLL_MS 500): still one
+    notes = notes_for(calls, mid)
+    assert len(notes) == 1
+    n = notes[0]
+    assert n['title'] == 'Meeting ready to send to Private agent'
+    assert n['app'] == 'mizel'
+    assert n['priority'] == 'high'
+    assert n['link'] == f'https://wizard.example.com/mizel/live/?send={mid}#/m/{mid}'
+    assert [d for d in httpx.get(base + '/live/deliveries/due').json()['due'] if d['meetingId'] == mid], 'still due: a tap sends it'
+
+
+def test_sent_recording_never_notifies(recorder, notify_box):
+    base, (_, calls) = recorder, notify_box
+    mid, _ = finished(base, 'Sent in time')
+    c = claim(base, mid)
+    assert c.status_code == 200
+    r = httpx.post(base + '/live/deliveries/result', json={'sendId': c.json()['sendId'], 'threadId': 'wizard_1_abcdef'}, headers={'Origin': base})
+    assert r.status_code == 200
+    time.sleep(6)   # past MIZEL_NOTIFY_AFTER_MS
+    assert notes_for(calls, mid) == []
+
+
+def test_app_address_needs_same_origin_and_https(recorder):
+    base = recorder
+    assert httpx.post(base + '/live/deliveries/base', json={'base': 'https://wizard.example.com/mizel/'},
+                      headers={'Origin': 'https://elsewhere.example'}).status_code == 403
+    assert httpx.post(base + '/live/deliveries/base', json={'base': 'http://wizard.example.com/mizel/'},
+                      headers={'Origin': base}).status_code == 400

@@ -323,9 +323,15 @@ async function pruneDue() {
 }
 // A recording still unsent after 10 minutes: one phone notification through the Notifications app (issue 51).
 const NOTIFY_URL = process.env.MIZEL_NOTIFICATIONS_URL || 'http://notifications:8080/mcp';
-const NOTIFY_AFTER_MS = Number(process.env.MIZEL_NOTIFY_AFTER_MS || dueNotify.NOTIFY_AFTER_MS);
+const NOTIFY_AFTER_MS = Number.isFinite(Number(process.env.MIZEL_NOTIFY_AFTER_MS)) && Number(process.env.MIZEL_NOTIFY_AFTER_MS) > 0 ? Number(process.env.MIZEL_NOTIFY_AFTER_MS) : dueNotify.NOTIFY_AFTER_MS;
 const DUE_LABELS = { private: 'Private agent' };
+let notifying = false;   // one pass at a time, so a slow post never makes a second notification
 async function notifyWaiting() {
+  if (notifying) return;
+  notifying = true;
+  try { await notifyPass(); } finally { notifying = false; }
+}
+async function notifyPass() {
   const now = Date.now();
   for (const mid of dueNotify.waiting(state.due, { now, afterMs: NOTIFY_AFTER_MS, delivered: state.delivered || {}, leases: state.leases || {} })) {
     const d = state.due[mid];
@@ -339,7 +345,8 @@ async function notifyWaiting() {
     else { const first = !state.due[mid].notifyFailedAt; state.due[mid].notifyFailedAt = new Date().toISOString(); save(); if (first) logEvent('finish.notify_failed', { meetingId: mid, error: why }); }
   }
 }
-setInterval(() => void deliverFinished().then(pruneDue).then(notifyWaiting).catch((e) => logEvent('finish.error', { error: String(e?.message || e).slice(0, 200) })), FINISH_POLL_MS).unref();
+setInterval(() => void notifyWaiting().catch((e) => logEvent('finish.notify_failed', { error: String(e?.message || e).slice(0, 200) })), FINISH_POLL_MS).unref();
+setInterval(() => void deliverFinished().then(pruneDue).catch((e) => logEvent('finish.error', { error: String(e?.message || e).slice(0, 200) })), FINISH_POLL_MS).unref();
 
 const publicSend = (x) => ({ id: x.id, meetingId: x.meetingId, agent: x.agent, agentLabel: x.agentLabel, note: x.note || '', status: x.status, error: x.error || null,
   threadId: x.threadId || null, createdAt: x.createdAt, segments: x.segments || 0, auto: !!x.auto, via: x.via || 'server' });

@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -28,7 +29,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.background import BackgroundTask
 
 BASE = '/live'
-HOP = {'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-authorization',
+# The Recorder's summaries and Ask reach Tinfoil through the Node service's SDK client (wizard-recorder#46): a loopback
+# route outside BASE (the /live/ proxy below always adds BASE) that only answers this process's per-boot token.
+INTERNAL_CHAT = '/internal/chat/completions'
+INTERNAL_HEADER = 'x-recorder-internal'
+INTERNAL_TOKEN = secrets.token_urlsafe(32)
+HOP = {INTERNAL_HEADER, 'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-authorization',
        'proxy-authenticate', 'host', 'content-length', 'origin', 'cookie', 'authorization', 'referer'}
 
 
@@ -69,6 +75,7 @@ def node_env(data: Path) -> dict:
         'MEETINGS_PORT': str(os.environ.get('MIZEL_LIVE_UPSTREAM_PORT') or 8080),
         # The proxy below has already checked the browser's origin; Node only ever sees its own loopback origin.
         'MIZEL_ALLOWED_ORIGINS': '',
+        'MIZEL_INTERNAL_TOKEN': INTERNAL_TOKEN,
     })
     return env
 

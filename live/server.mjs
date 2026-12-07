@@ -623,9 +623,43 @@ function sendRaw(res, code, body, type = 'text/plain', extra = {}) {
   res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...extra });
   res.end(body);
 }
+// The Recorder's summaries and Ask reach Tinfoil through this attested client (wizard-recorder#46). Loopback only, outside
+// BASE (the app's /live/ proxy always adds BASE), and only with the per-boot token the Recorder started this service with.
+const INTERNAL_CHAT = '/internal/chat/completions';
+const INTERNAL_TOKEN = process.env.MIZEL_INTERNAL_TOKEN || '';
+const CHAT_FIELDS = ['model', 'messages', 'max_tokens', 'temperature', 'reasoning_effort', 'chat_template_kwargs', 'response_format'];
+function internalAllowed(req) {
+  const got = Buffer.from(String(req.headers['x-recorder-internal'] || ''));
+  const want = Buffer.from(INTERNAL_TOKEN);
+  return INTERNAL_TOKEN.length >= 16 && got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+async function internalChat(req, res) {
+  if (!internalAllowed(req)) return sendRaw(res, 403, JSON.stringify({ error: 'forbidden' }), 'application/json');
+  let body;
+  try {
+    const chunks = []; let bytes = 0;
+    for await (const c of req) { bytes += c.length; if (bytes > 4_000_000) return sendRaw(res, 413, JSON.stringify({ error: 'too large' }), 'application/json'); chunks.push(c); }
+    const raw = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!raw || typeof raw.model !== 'string' || !Array.isArray(raw.messages)) throw new Error('model and messages required');
+    body = Object.fromEntries(CHAT_FIELDS.filter((k) => raw[k] !== undefined).map((k) => [k, raw[k]]));
+  } catch (e) { return sendRaw(res, 400, JSON.stringify({ error: String(e.message || e) }), 'application/json'); }
+  if (process.env.MIZEL_LIVE_DRY === '1') {   // QA instance only: no Tinfoil call
+    const content = `# Dry run summary\n\n[dry run] ${body.model} would summarize ${body.messages.length} message(s).`;
+    return sendRaw(res, 200, JSON.stringify({ model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] }), 'application/json');
+  }
+  try {
+    const answer = await provider.chat(body);
+    return sendRaw(res, 200, JSON.stringify(answer), 'application/json');
+  } catch (e) {
+    const status = Number.isInteger(e?.status) && e.status >= 400 && e.status < 600 ? e.status : 502;
+    console.error('mizel-live: summary model call failed: ' + String(e?.message || e).slice(0, 200));
+    return sendRaw(res, status, JSON.stringify({ error: String(e?.message || e).slice(0, 300) }), 'application/json');
+  }
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   let p = url.pathname;
+  if (p === INTERNAL_CHAT && req.method === 'POST') return internalChat(req, res);
   if (p === BASE) return sendRaw(res, 308, '', 'text/plain', { Location: BASE + '/' });
   if (p.startsWith(BASE + '/')) p = p.slice(BASE.length);
   if (p === '/live-health') return sendRaw(res, 200, JSON.stringify({ ok: true, realtimeModel: REALTIME_MODEL, summaryModel: SUMMARY_MODEL, wakeWord: false, automaticDispatch: false, manualAsk: true, agentRouter: true, build: WEB_BUILD, agentName: MAIN_AGENT_NAME, timeZone: TIME_ZONE, agentConnected: !!secrets.API_SERVER_KEY }), 'application/json');

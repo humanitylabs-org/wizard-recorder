@@ -130,8 +130,8 @@ body { overflow: hidden; }
 .doc-status:empty { display: none; }
 .doc-toolbar {
   position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  margin: 22px -12px 18px; padding: 8px 12px; background: color-mix(in srgb, var(--w-bg) 96%, transparent);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 1px 0 var(--w-line);
+  margin: 22px -12px 18px; padding: 8px 12px; background: var(--w-bg); /* solid: text scrolls under it (#50) */
+  box-shadow: 0 1px 0 var(--w-line);
 }
 .doc-toolbar:empty { display: none; }
 .doc-toolbar .spacer { flex: 1; }

@@ -704,7 +704,7 @@ html.wizard-orb-claimed .rec-fab { display: none !important; }
 
 /* Speaker labels (issue #59, switch speaker-labels): only drawn when the server sends speaker_labels. */
 .speaker-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin: 0 0 8px; border-radius: 10px; background: var(--w-bg-hover); color: var(--w-text-2, var(--w-text)); font-size: 0.8125rem; }
-.speaker-status.is-error { color: var(--w-danger, #c0392b); }
+.speaker-status.is-error { color: var(--w-danger); }
 .tx .who b.speaker { text-transform: none; letter-spacing: 0; font-size: 0.75rem; max-width: 58px; overflow-wrap: anywhere; cursor: text; border-radius: 4px; }
 .tx .who b.speaker:focus { outline: 2px solid var(--w-wiz); outline-offset: 1px; }
 .w-menu > button[disabled] { opacity: .5; cursor: not-allowed; }

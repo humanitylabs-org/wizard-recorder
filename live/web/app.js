@@ -188,6 +188,8 @@ const API = {
   askAll: (question) => api('api/ask', { method: 'POST', json: { question } }),
   remove: (id) => api(`api/meetings/${enc(id)}`, { method: 'DELETE' }),
   exportUrl: (id) => `api/meetings/${enc(id)}/export.md`,
+  // Speaker labels (issue #59, switch speaker-labels): only called when the meeting carries `speaker_labels`.
+  speakerLabels: (id, action = '', body) => api(`api/meetings/${enc(id)}/speaker-labels${action ? `/${action}` : ''}`, { method: 'POST', json: body || {} }),
 };
 
 // ───────────────────────── 3. Markdown renderer ─────────────────────────
@@ -596,10 +598,48 @@ function toggleMenu(m) {
     h('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); openManualAsk(m.id); } }, icon('spark'), `Ask ${AGENT}…`),
     h('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); copyMarkdown(m); } }, icon('copy'), 'Copy as Markdown'),
     h('a', { href: API.exportUrl(m.id), download: fileName, role: 'menuitem', onclick: () => setTimeout(closeMenu) }, icon('download'), 'Export .md'),
+    ...speakerMenuItems(m),
     m.source === 'meetings' && h('hr'),
     m.source === 'meetings' && h('button', { type: 'button', role: 'menuitem', class: 'is-danger', onclick: () => { closeMenu(); deleteMeeting(m); } }, icon('trash'), 'Delete meeting'));
   els.docActions.append(menu);
   setTimeout(() => document.addEventListener('click', closeMenu, { once: true }));
+}
+// Speaker labels (issue #59): menu entries exist only while the switch is on (the server then sends speaker_labels).
+function speakerMenuItems(m) {
+  const sl = m.speaker_labels; if (!sl) return [];
+  const busy = ['queued', 'running'].includes(sl.state);
+  const run = (action, body, done) => async () => { closeMenu(); try { setCurrent(await API.speakerLabels(m.id, action, body)); renderDoc(); if (done) toast(done); } catch (e) { toast(e.message || 'Speaker labels failed', { error: true }); } };
+  const items = [h('hr')];
+  if (busy) items.push(h('button', { type: 'button', role: 'menuitem', onclick: run('cancel') }, icon('close'), 'Cancel speaker labels'));
+  else items.push(h('button', { type: 'button', role: 'menuitem', disabled: !sl.available, 'aria-disabled': sl.available ? null : 'true', title: sl.reason || null, onclick: sl.available ? run('', null, 'Labelling speakers on your Wizard…') : null },
+    icon('transcript'), h('span', { class: 'menu-text' }, sl.labelled ? 'Label speakers again' : 'Label speakers', !sl.available && h('small', { class: 'menu-why', text: sl.reason }))));
+  if (sl.labelled && !busy) items.push(h('button', { type: 'button', role: 'menuitem', onclick: run('view', { original: !sl.show_original }) }, icon('transcript'), sl.show_original ? 'Show speaker labels' : 'Show original labels'));
+  return items;
+}
+function speakerStatus(m) {
+  const sl = m?.speaker_labels; if (!sl) return null;
+  if (['queued', 'running'].includes(sl.state)) {
+    const pct = Math.round((sl.progress || 0) * 100);
+    return h('div', { class: 'speaker-status', role: 'status' }, h('span', { class: 'w-spinner', style: 'width:11px;height:11px' }),
+      h('span', { text: sl.state === 'queued' ? `Speaker labels: waiting${sl.queue_position > 1 ? ` (${sl.queue_position - 1} ahead)` : ''}…` : `Labelling speakers… ${pct}%${sl.stage ? ` · ${sl.stage}` : ''}` }),
+      h('button', { class: 'w-btn w-btn-sm', type: 'button', text: 'Cancel', onclick: async () => { try { setCurrent(await API.speakerLabels(m.id, 'cancel')); renderDoc(); } catch (e) { toast(e.message, { error: true }); } } }));
+  }
+  if (sl.state === 'failed') return h('div', { class: 'speaker-status is-error', text: `Speaker labels failed: ${sl.error || 'unknown error'}` });
+  const c = sl.check;
+  if (sl.labelled && !sl.show_original && c && c.agreement_pct != null) return h('div', { class: 'speaker-status', text: `Speaker labels match your call tracks ${Math.round(c.agreement_pct)}% of the time.` });
+  return null;
+}
+async function renameSpeaker(m, key, el) {
+  const name = (el.textContent || '').replace(/\s+/g, ' ').trim();
+  const now = (m.speaker_labels?.speakers || []).find((s) => s.key === key);
+  if (!now || name === now.label) { el.textContent = now?.label || el.textContent; return; }
+  try { setCurrent(await API.speakerLabels(m.id, 'names', { key, name })); renderDoc(); } catch (e) { el.textContent = now.label; toast(e.message || 'Rename failed', { error: true }); }
+}
+function speakerTag(m, g) {
+  if (!g.speaker) return null;
+  return h('b', { class: 'speaker', title: 'Tap to rename this speaker in this recording', contenteditable: g.speakerKey ? (supportsPlaintextOnly ? 'plaintext-only' : 'true') : null, spellcheck: 'false', text: g.speaker,
+    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } if (e.key === 'Escape') { e.currentTarget.textContent = g.speaker; e.currentTarget.blur(); } },
+    onblur: (e) => { if (g.speakerKey) void renameSpeaker(m, g.speakerKey, e.currentTarget); } });
 }
 function closeMenu() { const open = els.docActions && $('.w-menu', els.docActions); if (open) open.remove(); return !!open; }
 const deletingMeetings = new Set();
@@ -1058,8 +1098,8 @@ function groupSegments(segs) {
   for (const s of segs) {
     const src = s.source || 'mixed';
     const g = out[out.length - 1];
-    if (g && g.source === src && g.items.length < 3 && (s.end_ms || s.start_ms || 0) - g.start <= 30000 && (s.start_ms || 0) - (g.end || 0) < 5000) { g.items.push(s); g.end = s.end_ms || s.start_ms; }
-    else out.push({ source: src, start: s.start_ms || 0, end: s.end_ms || s.start_ms, items: [s] });
+    if (g && g.source === src && g.speaker === s.speaker && g.items.length < 3 && (s.end_ms || s.start_ms || 0) - g.start <= 30000 && (s.start_ms || 0) - (g.end || 0) < 5000) { g.items.push(s); g.end = s.end_ms || s.start_ms; }
+    else out.push({ source: src, speaker: s.speaker, speakerKey: s.speaker_key, start: s.start_ms || 0, end: s.end_ms || s.start_ms, items: [s] });
   }
   return out;
 }
@@ -1077,10 +1117,11 @@ function renderSegments(container, { scrollEnd = false } = {}) {
   const events=linkedDiscussions.get(m?.id)||[];
   const timeline=transcriptTimeline(segs,events);
   const kids = timeline.map((g) => g.event?discussionCard(g.event):h('div', { class: `tx ${g.source}` },
-    h('div', { class: 'who' }, player.ok && player.id === m?.id
+    h('div', { class: 'who' }, speakerTag(m, g), player.ok && player.id === m?.id
       ? h('button', { class: 'tx-at', type: 'button', title: 'Play from here', text: fmtClock(g.start), onclick: () => player.seek(g.start, true) })
       : h('time', { text: fmtClock(g.start) })),
     h('div', { class: 'txt' }, ...g.items.flatMap((s, i) => [i ? ' ' : null, h('span', { class: 'seg', dataset: { segId: s.id }, text: s.text })]))));
+  if (container === els.segments) { const st = speakerStatus(m); if (st) kids.unshift(st); }
   const active = m && (m.status === 'recording' || m.status === 'processing');
   if (active && isLiveHere(m)) kids.push(h('div', { class: 'live-preview' }, ...livePreviewRows()));
   else if (!segs.length) kids.push(h('div', { class: 'w-empty' }, active ? 'Transcribing…' : (m?.jobs?.transcribe_failed ? 'Transcription failed for this recording. The audio is kept.' : 'No transcript for this recording.')));
@@ -1131,7 +1172,7 @@ function hideTip() { if (els.tip) els.tip.hidden = true; }
 // Polling: segments every 2 s while recording here; detail every 3 s while processing / enhancing / asks pending.
 function stopPolling() { clearTimeout(state.pollTimer); state.pollTimer = null; }
 function needsDetailPoll(m) {
-  return !!m && (m.status === 'processing' || m.jobs?.enhance === 'running' || (m.asks || []).some((a) => a.status === 'pending') || (m.status === 'recording' && !isLiveHere(m)));
+  return !!m && (['queued', 'running'].includes(m.speaker_labels?.state) || m.status === 'processing' || m.jobs?.enhance === 'running' || (m.asks || []).some((a) => a.status === 'pending') || (m.status === 'recording' && !isLiveHere(m)));
 }
 function schedulePoll() {
   stopPolling();
@@ -1158,7 +1199,7 @@ async function pollDetail() {
   try {
     const d = await API.meeting(id);
     if (state.current?.id !== id) return;
-    const sig = (x) => JSON.stringify([x.status, x.jobs, x.enhanced?.created_at, (x.asks || []).map((a) => a.status), x.segments?.length, x.title, x.duration_ms]);
+    const sig = (x) => JSON.stringify([x.speaker_labels, x.status, x.jobs, x.enhanced?.created_at, (x.asks || []).map((a) => a.status), x.segments?.length, x.title, x.duration_ms]);
     const changed = sig(d) !== sig(m);
     setCurrent(d);
     if (changed) renderDoc();

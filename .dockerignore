@@ -11,6 +11,7 @@
 !app/live_screen.py
 !app/ready_extension.py
 !app/laughter.py
+!app/speaker_labels.py
 !app/models/yamnet.tflite
 !ready/shell.js
 !ready/shell.css

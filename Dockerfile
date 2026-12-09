@@ -4,6 +4,26 @@ WORKDIR /live
 COPY live/package.json live/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+# Speaker labels (issue #59): NVIDIA's native NeMo-Speech.cpp runtime (CPU build, ~25 MB), checked against its
+# published SHA-256. The diarization model is NOT in the image: it is downloaded once, when the owner first labels.
+FROM mirror.gcr.io/library/python:3.12-slim AS nemo
+ARG TARGETARCH
+ARG NEMO_SPEECH_VERSION=0.3.1
+RUN python - <<'PY'
+import hashlib, os, tarfile, urllib.request
+arch = {"amd64": "x86_64", "arm64": "aarch64"}[os.environ.get("TARGETARCH") or "amd64"]
+sha = {"x86_64": "3613e32436ed8a760b6faafdb70121c53fe2a39341df33182fd946685d712e68",
+       "aarch64": "8d419001d733b0bda8611b38be3f4db13df2efe01d7f56c9be75f140877afdb5"}[arch]
+v = os.environ["NEMO_SPEECH_VERSION"]
+name = f"nemo-speech-{v}-linux-{arch}-cpu"
+data = urllib.request.urlopen(f"https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v{v}/{name}.tar.gz").read()
+assert hashlib.sha256(data).hexdigest() == sha, "nemo-speech download does not match its SHA-256"
+open("/tmp/ns.tgz", "wb").write(data)
+with tarfile.open("/tmp/ns.tgz") as t:
+    t.extractall("/opt", filter="data")
+os.rename(f"/opt/{name}", "/opt/nemo-speech")
+PY
+
 FROM mirror.gcr.io/library/python:3.12-slim
 LABEL org.opencontainers.image.source="https://github.com/humanitylabs-org/wizard-recorder"
 LABEL org.opencontainers.image.licenses="MIT"
@@ -13,7 +33,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 COPY app/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY start.py /app/start.py
-COPY app/server.py app/package_routes.py app/wizard_switches.py app/summary_policy.py app/live_screen.py app/audio_playback.py app/agent_delivery.py app/ready_extension.py app/laughter.py openapi.json /app/
+COPY app/server.py app/package_routes.py app/wizard_switches.py app/summary_policy.py app/live_screen.py app/audio_playback.py app/agent_delivery.py app/ready_extension.py app/laughter.py app/speaker_labels.py openapi.json /app/
+COPY --from=nemo /opt/nemo-speech /opt/nemo-speech
 COPY app/models /app/models
 COPY ready /app/ready
 COPY --from=live /usr/local/bin/node /usr/local/bin/node

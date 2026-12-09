@@ -29,6 +29,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
+import speaker_labels
 import summary_policy
 from wizard_switches import switch_on
 
@@ -180,6 +181,8 @@ class Store:
             # Laughter markers (issue 34): each marker's own timing, JSON [{text,start_ms,end_ms}]; NULL otherwise.
             if "marks" not in {r[1] for r in c.execute("PRAGMA table_info(segments)")}:
                 c.execute("ALTER TABLE segments ADD COLUMN marks TEXT")
+            # Speaker labels (issue 59): labels and names live in their own table; segments only gain word timings.
+            speaker_labels.ensure_schema(c)
 
     def conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -480,7 +483,20 @@ def meeting_detail(c: sqlite3.Connection, mid: str) -> dict[str, Any]:
              audio={"tracks": tracks})
     if switch_on(summary_policy.SWITCH):
         d["jobs"]["summary_policy"] = True  # the view then shows why a summary failed (wizard-os#1389)
+    if switch_on(speaker_labels.SWITCH):  # issue 59: who spoke, labelled on the box; nothing changes with it off
+        d["segments"] = speaker_labels.apply(c, mid, segs)
+        d["speaker_labels"] = speaker_labels.state(c, mid, has_audio(row, tracks))
     return d
+
+
+def has_audio(row: sqlite3.Row, tracks: list[dict]) -> bool:
+    """The web view's hasAudio rule: a recording made here, with kept audio, not still recording."""
+    return row["source"] == "meetings" and any(t["chunks"] > 0 for t in tracks) and row["status"] != "recording"
+
+
+def speaker_of(s: dict[str, Any]) -> str:
+    """A segment's speaker: its speaker label (issue 59) when it has one, else its track's label."""
+    return s.get("speaker") or SOURCE_LABEL.get(s["source"], "Speaker")
 
 
 # ---------------------------------------------------------------- LLM
@@ -523,11 +539,11 @@ def transcript_block(segs: list[dict[str, Any]], limit_chars: int = 120_000) -> 
         text = " ".join(g["text"].strip() for g in group if g["text"].strip())
         if text:
             refs[n] = {"segment_id": group[0]["id"], "start_ms": group[0]["start_ms"], "text": text}
-            lines.append(f"[{n}] {fmt_ms(group[0]['start_ms'])} {SOURCE_LABEL.get(group[0]['source'], 'Speaker')}: {text}")
+            lines.append(f"[{n}] {fmt_ms(group[0]['start_ms'])} {speaker_of(group[0])}: {text}")
         group.clear()
 
     for s in segs:
-        if group and (s["source"] != group[0]["source"] or len(group) >= 6):
+        if group and (speaker_of(s) != speaker_of(group[0]) or len(group) >= 6):
             flush()
         group.append(s)
     flush()
@@ -827,6 +843,35 @@ async def stt_marked(client: httpx.AsyncClient, data: bytes, start_ms: int, prom
     return laughter.mark(laughter.words_ms(verbose, start_ms), laughs, start_ms)
 
 
+async def stt_segment(client: httpx.AsyncClient, data: bytes, start_ms: int,
+                      prompt: str = "") -> tuple[str, list | None, list | None]:
+    """stt_marked(), plus the words' own timings while speaker labels are on (issue 59), so a later labelling job can
+    split a stretch at a speaker change. Same single request, asking for word timings; the text is the transcriber's."""
+    if not switch_on(speaker_labels.SWITCH):
+        return (*await stt_marked(client, data, start_ms, prompt=prompt), None)
+    try:
+        verbose = await stt_words(client, data, prompt)
+    except STTRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - word timings are a bonus; never cost the words
+        log.warning("word timings failed, transcript without them: %s", exc)
+        return (*await stt_marked(client, data, start_ms, prompt=prompt), None)
+    import laughter
+    words = laughter.words_ms(verbose, start_ms)
+    text = (verbose.get("text") or "").strip()
+    laughs: list = []
+    try:
+        pcm = _pcm16k(data)
+        if pcm and words:
+            laughs = await asyncio.to_thread(laughter.detect, pcm)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("laughter detection failed: %s", exc)
+    if laughs:
+        text, marks = laughter.mark(words, laughs, start_ms)
+        return text, marks, words
+    return text, None, words or None
+
+
 def _segment_span(start_ms: int, end_ms: int, text: str, marks: list | None) -> tuple[int, int]:
     """A segment holding only laughter markers takes the laughter's own timing (issue 34)."""
     if marks and not re.sub(r"\b(?:haha|hahaha)\b", "", text).strip():
@@ -945,12 +990,12 @@ def claim_window() -> dict | None:
 async def run_window(client: httpx.AsyncClient, job: dict) -> None:
     """Transcribe one claimed window, retrying a failure on its own (the windows after it go on meanwhile)."""
     failed_error = None
-    marks = None
+    marks = words = None
     attempts = 0
     while True:
         try:
-            text, marks = (await stt_marked(client, _wav_bytes(job["pcm"]), job["start_ms"], prompt=WINDOW_PROMPT)
-                           if len(job["pcm"]) > 9600 else ("", None))
+            text, marks, words = (await stt_segment(client, _wav_bytes(job["pcm"]), job["start_ms"], prompt=WINDOW_PROMPT)
+                                  if len(job["pcm"]) > 9600 else ("", None, None))
             break
         except Exception as exc:  # noqa: BLE001
             attempts += 1
@@ -966,9 +1011,11 @@ async def run_window(client: httpx.AsyncClient, job: dict) -> None:
     with closing(db()) as c:
         if text:
             a, b = _segment_span(job["start_ms"], job["end_ms"], text, marks)
-            c.execute("INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
+            c.execute("INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks,words)"
+                      " VALUES (?,?,?,?,?,?,?,?,?)",
                       (f"{job['meeting_id']}_{job['source']}_w{job['start_ms']}", job["meeting_id"], job["source"],
-                       a, b, text, job["first_seq"], json.dumps(marks) if marks else None))
+                       a, b, text, job["first_seq"], json.dumps(marks) if marks else None,
+                       json.dumps(words) if words else None))
         for k in job["covered"]:
             c.execute("UPDATE chunks SET state=?, error=? WHERE meeting_id=? AND source=? AND seq=?",
                       ("failed" if failed_error else "done", failed_error, job["meeting_id"], job["source"], k["seq"]))
@@ -1017,14 +1064,16 @@ def claim_chunk() -> dict | None:
 async def run_chunk(client: httpx.AsyncClient, job: dict) -> None:
     key = (job["meeting_id"], job["source"], job["seq"])
     try:
-        text, marks = await stt_marked(client, Path(job["path"]).read_bytes(), job["start_ms"])
+        text, marks, words = await stt_segment(client, Path(job["path"]).read_bytes(), job["start_ms"])
         with closing(db()) as c:
             if text:
                 a, b = _segment_span(job["start_ms"], job["start_ms"] + job["duration_ms"], text, marks)
                 c.execute(
-                    "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks) VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO segments(id,meeting_id,source,start_ms,end_ms,text,ord,marks,words)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (f"{job['meeting_id']}_{job['source']}_{job['seq']}", job["meeting_id"], job["source"],
-                     a, b, text, job["seq"], json.dumps(marks) if marks else None))
+                     a, b, text, job["seq"], json.dumps(marks) if marks else None,
+                     json.dumps(words) if words else None))
             c.execute("UPDATE chunks SET state='done', error=NULL WHERE meeting_id=? AND source=? AND seq=?", key)
     except Exception as exc:  # noqa: BLE001
         attempts = job["attempts"] + 1
@@ -1154,6 +1203,25 @@ app = FastAPI(title="Meetings", docs_url=None, redoc_url=None, openapi_url=None)
 _stop = asyncio.Event()
 
 
+def _speaker_tracks(c: sqlite3.Connection, mid: str) -> dict[str, list]:
+    """A kept recording's chunks per track: {source: [(source, start_ms, path)]}."""
+    out: dict[str, list] = {}
+    for r in c.execute("SELECT source, start_ms, path FROM chunks WHERE meeting_id=? ORDER BY start_ms, seq", (mid,)):
+        if os.path.isfile(r[2]):
+            out.setdefault(r[0], []).append((r[0], r[1], r[2]))
+    return out
+
+
+def _speaker_wav(rows: list, out: Path) -> Path:
+    """One WAV of the given chunks on media time, built on disk (bounded memory, also for hours of audio)."""
+    import audio_playback
+    return audio_playback.playback(rows, out)
+
+
+speakers = speaker_labels.Worker(lambda: db(), DATA, lambda: switch_on(speaker_labels.SWITCH), _speaker_tracks,
+                                 _speaker_wav)
+
+
 @app.on_event("startup")
 async def _startup() -> None:
     global store
@@ -1164,6 +1232,8 @@ async def _startup() -> None:
         c.execute("UPDATE meetings SET enhance_state='idle' WHERE enhance_state='running'")
     start_bg(transcription_worker(_stop))
     start_bg(_import_loop())
+    speakers.resume()
+    start_bg(speakers.run(_stop))
 
 
 async def _import_loop() -> None:
@@ -1358,6 +1428,8 @@ async def get_segments(mid: str, after: str = ""):
         if not row:
             raise HTTPException(404, "meeting not found")
         segs = _segment_rows(c, mid)
+        if switch_on(speaker_labels.SWITCH):
+            segs = speaker_labels.apply(c, mid, segs)
         if after:
             ids = [s["id"] for s in segs]
             if after in ids:
@@ -1565,6 +1637,70 @@ async def ask_everything(request: Request):
         return JSONResponse({"error": "The private model did not answer. Try again.", "detail": str(exc)[:200]}, status_code=502)
 
 
+# ---------------------------------------------------------------- speaker labels (issue 59, switch speaker-labels)
+
+def _speakers_meeting(c: sqlite3.Connection, mid: str) -> dict[str, Any]:
+    if not switch_on(speaker_labels.SWITCH):
+        raise HTTPException(404, "speaker labels are off")
+    return meeting_detail(c, _mid(mid))
+
+
+@app.post("/api/meetings/{mid}/speaker-labels")
+async def speaker_labels_start(mid: str):
+    """Queue "Label speakers" for a recording whose audio was kept (one job at a time, oldest first)."""
+    with closing(db()) as c:
+        d = _speakers_meeting(c, mid)
+        if not d["speaker_labels"]["available"]:
+            raise HTTPException(409, speaker_labels.NO_AUDIO)
+        speaker_labels.queue(c, mid)
+        return meeting_detail(c, mid)
+
+
+@app.post("/api/meetings/{mid}/speaker-labels/cancel")
+async def speaker_labels_cancel(mid: str):
+    with closing(db()) as c:
+        _speakers_meeting(c, mid)
+        speaker_labels.cancel(c, mid)
+        return meeting_detail(c, mid)
+
+
+@app.post("/api/meetings/{mid}/speaker-labels/view")
+async def speaker_labels_view(mid: str, request: Request):
+    """{"original": true} shows the transcript exactly as before labelling; false shows the labels again."""
+    body = await request.json() if (await request.body()) else {}
+    with closing(db()) as c:
+        _speakers_meeting(c, mid)
+        speaker_labels.set_view(c, mid, bool(body.get("original")))
+        return meeting_detail(c, mid)
+
+
+@app.post("/api/meetings/{mid}/speaker-labels/names")
+async def speaker_labels_rename(mid: str, request: Request):
+    """{"key": "S2", "name": "Novaire"}: one name for every segment of that speaker in this recording ("" resets)."""
+    body = await request.json() if (await request.body()) else {}
+    with closing(db()) as c:
+        _speakers_meeting(c, mid)
+        if not isinstance(body.get("key"), str) or not isinstance(body.get("name", ""), str):
+            raise HTTPException(400, "key and name are required")
+        try:
+            speaker_labels.rename(c, mid, body["key"], body.get("name", ""))
+        except KeyError:
+            raise HTTPException(404, "no such speaker in this recording") from None
+        reindex(c, mid)
+        return meeting_detail(c, mid)
+
+
+@app.get("/api/meetings/{mid}/speaker-check")
+async def speaker_check(mid: str):
+    """Numbers only, never text: how often the speaker labels agree with a call's own Me/Them tracks."""
+    with closing(db()) as c:
+        _speakers_meeting(c, mid)
+        n = speaker_labels.check_numbers(c, mid)
+    if not n:
+        raise HTTPException(404, "no speaker check for this recording (it needs a labelled call with Me and Them tracks)")
+    return n
+
+
 @app.get("/api/meetings/{mid}/export.md")
 async def export_md(mid: str):
     with closing(db()) as c:
@@ -1578,7 +1714,7 @@ async def export_md(mid: str):
         parts += ["## My notes", d["notes"], ""]
     if d["segments"]:
         parts.append("## Transcript")
-        parts += [f"[{fmt_ms(s['start_ms'])}] {SOURCE_LABEL.get(s['source'], 'Speaker')}: {s['text']}" for s in d["segments"]]
+        parts += [f"[{fmt_ms(s['start_ms'])}] {speaker_of(s)}: {s['text']}" for s in d["segments"]]
     safe = re.sub(r"[^\w\- ]+", "", d["title"])[:60].strip() or "meeting"
     return PlainTextResponse("\n".join(parts) + "\n", media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="{safe}.md"'})
@@ -1594,6 +1730,7 @@ async def delete_meeting(mid: str):
             raise HTTPException(403, "imported meetings are read-only")
         c.execute("UPDATE meetings SET deleted=1, updated_at=? WHERE id=?", (now_iso(), mid))
         c.execute("DELETE FROM search WHERE meeting_id=?", (mid,))
+        c.execute("DELETE FROM speaker_labels WHERE meeting_id=?", (mid,))
     return {"deleted": True}
 
 

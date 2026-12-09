@@ -81,12 +81,17 @@ def transcript_lines(segs: list[dict[str, Any]], me: str = "") -> list[str]:
     def flush() -> None:
         text = " ".join(g["text"].strip() for g in group if (g.get("text") or "").strip())
         if text:
-            who = me if (me and group[0]["source"] == "me") else LABEL.get(group[0]["source"], "Speaker")
+            label = group[0].get("speaker")  # speaker labels (wizard-recorder#59), when the owner labelled it
+            if label and (group[0].get("speaker_key") != "me" or label != "Me"):
+                who = label
+            else:
+                who = me if (me and group[0]["source"] == "me") else LABEL.get(group[0]["source"], "Speaker")
             out.append(f"[{stamp(group[0]['start_ms'])}] {who}: {text}")
         group.clear()
 
     for s in segs:
-        if group and (s["source"] != group[0]["source"] or len(group) >= 6):
+        if group and ((s["source"], s.get("speaker")) != (group[0]["source"], group[0].get("speaker"))
+                      or len(group) >= 6):
             flush()
         group.append(s)
     flush()

@@ -701,3 +701,13 @@ html.wizard-orb-claimed .rec-fab { display: none !important; }
 .ask-note-a summary { margin-top: 3px; font-size: var(--w-fs-caption); color: var(--w-text-3); cursor: pointer; }
 .ask-note-a p { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.45; }
 .ask-note-err { margin: 3px 0 0; font-size: var(--w-fs-caption); color: var(--w-danger); }
+
+/* Speaker labels (issue #59, switch speaker-labels): only drawn when the server sends speaker_labels. */
+.speaker-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin: 0 0 8px; border-radius: 10px; background: var(--w-bg-hover); color: var(--w-text-2, var(--w-text)); font-size: 0.8125rem; }
+.speaker-status.is-error { color: var(--w-danger, #c0392b); }
+.tx .who b.speaker { text-transform: none; letter-spacing: 0; font-size: 0.75rem; max-width: 58px; overflow-wrap: anywhere; cursor: text; border-radius: 4px; }
+.tx .who b.speaker:focus { outline: 2px solid var(--w-wiz); outline-offset: 1px; }
+.w-menu > button[disabled] { opacity: .5; cursor: not-allowed; }
+.w-menu .menu-text { display: flex; flex-direction: column; align-items: flex-start; }
+.w-menu .menu-why { font-size: 0.6875rem; color: var(--w-text-3); }
+.w-menu > button:has(.menu-why) { height: auto; min-height: 34px; padding: 6px 10px; }

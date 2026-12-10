@@ -125,52 +125,52 @@ def split_segment(seg: dict, words: list[dict] | None, turns: list[dict]) -> lis
     if not words or len(words) < 4:
         return whole
     keys = [speaker_at(turns, w["start_ms"], max(w["end_ms"], w["start_ms"] + 1), reach_ms=800) for w in words]
-    runs: list[list[int]] = []  # [key_index_start, key_index_end_exclusive]
+    runs: list[list] = []  # [first word, last word + 1, speaker]; a run keeps its own speaker when others fold in
     for i, k in enumerate(keys):
-        if runs and (keys[runs[-1][0]] == k or k is None):
+        if runs and (runs[-1][2] == k or k is None):
             runs[-1][1] = i + 1
         else:
-            runs.append([i, i + 1])
-    # Fold short runs (a word or two, a blip) into the run before them (or after, for the first).
-    changed = True
-    while changed and len(runs) > 1:
-        changed = False
-        for j, (s, e) in enumerate(runs):
-            dur = words[e - 1]["end_ms"] - words[s]["start_ms"]
-            if (e - s) < 2 or dur < 600 or keys[s] is None:
-                if j > 0:
-                    runs[j - 1][1] = e
-                else:
-                    runs[1][0] = s
-                del runs[j]
-                changed = True
-                break
-        # adjacent runs of the same speaker after folding
-        merged: list[list[int]] = []
+            runs.append([i, i + 1, k])
+    # Fold short runs (a word, a blip under 0.6 s, or words with no speaker) into the run before them, or the run
+    # after them for the first one; the run they fold into keeps its speaker (wizard-recorder#59 tester: a piece
+    # starting with the previous speaker's last word must not hand the whole next line to that speaker).
+    while len(runs) > 1:
+        j = next((j for j, (a, b, k) in enumerate(runs)
+                  if (b - a) < 2 or words[b - 1]["end_ms"] - words[a]["start_ms"] < 600 or k is None), None)
+        if j is None:
+            break
+        a, b, _k = runs.pop(j)
+        if j > 0:
+            runs[j - 1][1] = b
+        else:
+            runs[0][0] = a
+        merged: list[list] = []
         for r in runs:
-            if merged and keys[merged[-1][0]] == keys[r[0]]:
+            if merged and merged[-1][2] == r[2]:
                 merged[-1][1] = r[1]
             else:
                 merged.append(r)
         runs = merged
+    if len(runs) == 1 and runs[0][2]:
+        return [dict(whole[0], key=runs[0][2])]
     if len(runs) < 2:
         return whole
     offs = _word_offsets(seg["text"], words)
     if offs is None:
         return whole
     cuts = []
-    for s, _e in runs[1:]:
+    for s, _e, _k in runs[1:]:
         o = next((offs[i] for i in range(s, len(words)) if offs[i] is not None), None)
         if o is None:
             return whole
         cuts.append(o)
     bounds = [0, *cuts, len(seg["text"])]
     pieces = []
-    for j, (s, e) in enumerate(runs):
+    for j, (s, e, k) in enumerate(runs):
         text = seg["text"][bounds[j]:bounds[j + 1]].strip()
         if not text:
             continue
-        pieces.append({"key": keys[s], "start_ms": words[s]["start_ms"] if j else seg["start_ms"],
+        pieces.append({"key": k, "start_ms": words[s]["start_ms"] if j else seg["start_ms"],
                        "end_ms": words[e - 1]["end_ms"] if j < len(runs) - 1 else seg["end_ms"], "text": text})
     return pieces if len(pieces) > 1 else whole
 

@@ -49,6 +49,22 @@ def test_segment_is_split_at_a_speaker_change_its_word_timings_show_and_text_is_
     assert ' '.join(p['text'] for p in pieces) == text
 
 
+def test_a_piece_starting_with_the_last_word_of_the_previous_speaker_keeps_the_next_speakers(tmp_path=None):
+    # Tester receipt on #59: a 30 s piece started with "hot." (Speaker 1's last word); the whole next line by
+    # Speaker 2 and the closing line by Speaker 3 were labelled Speaker 1.
+    turns, _ = sl.ordered_turns([turn(55, 60.3, 'a'), turn(61.9, 67.1, 'b'), turn(68, 70.5, 'c')], 'S')
+    line2 = ['We', 'could', 'set', 'up', 'a', 'simple', 'rota.', 'Each', 'family', 'takes', 'one', 'week']
+    line3 = ['Look', 'next', 'weekend.']
+    words = [{'word': ' hot.', 'start_ms': 60000, 'end_ms': 60300}]
+    words += [{'word': ' ' + w, 'start_ms': 62000 + i * 400, 'end_ms': 62300 + i * 400} for i, w in enumerate(line2)]
+    words += [{'word': ' ' + w, 'start_ms': 68200 + i * 500, 'end_ms': 68600 + i * 500} for i, w in enumerate(line3)]
+    text = 'hot. ' + ' '.join(line2) + ' ' + ' '.join(line3)
+    pieces = sl.split_segment({'id': 'x', 'start_ms': 60000, 'end_ms': 70000, 'text': text}, words, turns)
+    assert [p['key'] for p in pieces] == ['S2', 'S3']
+    assert pieces[1]['text'] == 'Look next weekend.'
+    assert ' '.join(p['text'] for p in pieces) == text
+
+
 def test_a_one_word_blip_does_not_split_a_segment():
     turns, _ = sl.ordered_turns([turn(0, 2.0, 'a'), turn(2.0, 2.3, 'b'), turn(2.3, 6, 'a')], 'S')
     words = [{'word': f' w{i}', 'start_ms': i * 400, 'end_ms': i * 400 + 300} for i in range(12)]

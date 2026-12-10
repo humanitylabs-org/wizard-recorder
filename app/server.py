@@ -33,7 +33,7 @@ import speaker_labels
 import summary_policy
 from wizard_switches import switch_on
 
-VERSION = "0.2.20"
+VERSION = "0.2.21"
 log = logging.getLogger("meetings")
 BKK = ZoneInfo(os.environ.get("MEETINGS_TIMEZONE", "UTC"))
 BASE = "/meetings"

@@ -26,6 +26,12 @@ SWITCHES = [
                     'most 200, 300 or 400 words (by length) on GLM 5.3 that says whether anything was decided and who '
                     'committed to what, with decisions, ideas and action items listed separately below it.',
      'default': False, 'issues': ['humanitylabs-org/wizard-os#1389']},
+    {'id': 'speaker-labels', 'name': 'Speaker labels',
+     'description': 'Label speakers in a recording (Speaker 1, Speaker 2..., or Them 1, Them 2... on calls) with NVIDIA\'s '
+                    'Nemotron 3 Diarization model, run entirely on your Wizard. Tap a label to rename that speaker; Show '
+                    'original labels brings the transcript back as it was. The model (107 MB) is downloaded the first '
+                    'time you use it.',
+     'default': False, 'issues': ['humanitylabs-org/wizard-recorder#59']},
 ]
 CONTRACT = 'wizard.app-switches/1'
 _LOCAL = {'localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'}

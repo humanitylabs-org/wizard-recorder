@@ -122,7 +122,8 @@ def install_routes(app):
                         value = {"id": value['id'], "status": value['status'], "segments": page,
                                  "offset":offset, "limit":limit, "total_segments":total,
                                  "has_more":more, "next_offset":offset + len(page) if more else None,
-                                 "text": '\n'.join(s['text'] for s in page)}
+                                 "text": '\n'.join((s['speaker'] + ': ' if s.get('speaker') else '') + s['text']
+                                                   for s in page)}
                 elif name == 'start_recording':
                     value = await call_api('POST', '/api/meetings', json={'title':arguments.get('title','')})
                     value['capture'] = 'awaiting_device'

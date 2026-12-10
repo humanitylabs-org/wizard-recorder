@@ -128,7 +128,7 @@ async function summarizeMeeting(mid, { force = false, chain = true } = {}) {
     const askTexts = Object.values(state.asks).filter((a) => a.meetingId === mid).map((a) => a.text).slice(-12);
     const input = {
       activeTopic: active ? { title: active.title, bullets: active.bullets.slice(-24).map((b) => b.text) } : null,
-      transcript: batch.map((x) => ({ startMs: x.start_ms, endMs: x.end_ms, speaker: ({me: 'Me', them: 'Them', mixed: 'Speaker'})[x.source] || 'Speaker', text: x.text })),
+      transcript: batch.map((x) => ({ startMs: x.start_ms, endMs: x.end_ms, speaker: x.speaker || ({me: 'Me', them: 'Them', mixed: 'Speaker'})[x.source] || 'Speaker', text: x.text })),
       saidToAssistant: askTexts,
     };
     const t0 = Date.now();

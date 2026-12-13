@@ -1691,7 +1691,8 @@ function startPillClock() { if (!recordingUpdateHold) recordingUpdateHold = Wiza
 function stopPillClock() { clearInterval(pillClock); pillClock = 0; }
 function tickPillClock() {
   const c = $('.clock', els.pill); if (c && state.rec) c.textContent = fmtClock(recElapsed());
-  const p = $('.paused', els.pill); if (p && state.rec) { const t = pausedLabel(state.rec); if (p.textContent !== t) p.textContent = t; }
+  const p = $('.paused', els.pill);
+  if (p && state.rec) { const t = pausedLabel(state.rec); if (p.textContent !== t) p.textContent = t; els.pill.classList.toggle('is-lent', t !== 'Paused'); }
 }
 const BAR_SHAPE = [0.5, 0.8, 1, 0.75, 0.45];
 function setMeter(el, level) {
@@ -1711,7 +1712,7 @@ function renderPill() {
   const show = r && m && r.meetingId === m.id && r.phase !== 'error';
   els.pill.hidden = !show;
   if (!show) { clear(els.pill); return; }
-  els.pill.className = `recorder${r.paused ? ' is-paused' : ''}`;
+  els.pill.className = `recorder${r.paused ? ' is-paused' : ''}${micLoan(r) ? ' is-lent' : ''}`;
   if (r.phase === 'starting') { els.pill.classList.add('is-state'); replace(els.pill, h('span', { class: 'w-spinner' }), 'Starting… allow the microphone if asked'); return; }
   if (r.phase === 'stopping' || r.phase === 'uploading') {
     els.pill.classList.add('is-state');

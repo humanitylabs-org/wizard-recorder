@@ -33,7 +33,7 @@ import speaker_labels
 import summary_policy
 from wizard_switches import switch_on
 
-VERSION = "0.2.23"
+VERSION = "0.2.24"
 log = logging.getLogger("meetings")
 # On a box start.py runs uvicorn directly, which sets up only its own loggers: without this the app's INFO lines
 # (capture steps, stop sources; wizard-ux#2883) were dropped and only warnings reached `docker logs`.

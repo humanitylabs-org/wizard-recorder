@@ -190,3 +190,72 @@ def test_a_laugh_word_far_from_any_laugh_and_real_words_stay():
              {'word': ' Then', 'start_ms': 5000, 'end_ms': 5300}, {'word': ' stop.', 'start_ms': 7000, 'end_ms': 7300}]
     text, _ = laughter.mark(words, [{'start_ms': 5500, 'end_ms': 6500, 'marker': 'haha'}], 0)
     assert text == 'He said haha once. Then haha stop.'
+
+
+def text_only_transcriber(name, calls):
+    """The Voice service's answer (issue 62): it ignores response_format/timestamp_granularities and sends text only."""
+    verbose = json.loads((FIX / f'{name}.transcriber.json').read_text())
+
+    def handler(request):
+        calls.append(request.content.decode('latin-1'))
+        return httpx.Response(200, json={'text': verbose['text'], 'provider': 'cloud', 'model': 'x', 'partial': False})
+    return handler
+
+
+SENTENCES = ['So I told the board we should create a new club for the dark deal.',
+             'That is the funniest thing I have heard all week.', 'Honestly, I think...', 'We should do it anyway.',
+             'Okay, let us move on to the budget.', 'The budget is fine.']
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize('speaker_labels_on', [True, False])
+def test_markers_without_word_timings_keep_every_word(tmp_path, caplog, speaker_labels_on):
+    """Issue 62: a transcriber with no word timings still gets laughter markers, with the switch on or off, and the
+    spoken words are all kept (before, the off path wrote only 'haha haha hahaha' and the on path skipped the laughs)."""
+    (tmp_path / 'switches.json').write_text(json.dumps({'speaker-labels': speaker_labels_on}))
+
+    async def test(s, c):
+        calls = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(text_only_transcriber('two_people_laughing', calls))) as stt:
+            text, marks, words = await s.stt_segment(stt, wav(pcm('two_people_laughing')), 60000)
+            await s.stt_segment(stt, wav(pcm('two_people_laughing')), 90000)
+        assert [m['text'] for m in marks] == ['haha', 'haha', 'hahaha']
+        assert marks[0]['start_ms'] > 60000                                  # absolute, like every other mark
+        assert words is None                                                  # no made-up word timings are stored
+        # Every sentence is kept, in order, and markers only ever sit between sentences.
+        assert text.replace('hahaha', '').replace('haha', '').split() == ' '.join(SENTENCES).split()
+        assert text == ('So I told the board we should create a new club for the dark deal. haha That is the funniest '
+                        'thing I have heard all week. haha Honestly, I think... hahaha We should do it anyway. Okay, '
+                        'let us move on to the budget. The budget is fine.')
+        # Said once per run, not once per stretch.
+        assert sum('sends no word timings' in r.getMessage() for r in caplog.records) == 1
+    run_test(tmp_path, test)
+
+
+@needs_ffmpeg
+def test_speaker_labels_on_with_word_timings_places_markers_between_words(tmp_path):
+    (tmp_path / 'switches.json').write_text(json.dumps({'speaker-labels': True}))
+
+    async def test(s, c):
+        calls = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fake_transcriber('two_people_laughing', calls))) as stt:
+            text, marks, words = await s.stt_segment(stt, wav(pcm('two_people_laughing')), 0)
+            off_text, off_marks = await s.stt_marked(stt, wav(pcm('two_people_laughing')), 0)
+        assert (text, marks) == (off_text, off_marks)                        # the same transcript as with the switch off
+        assert [m['text'] for m in marks] == ['haha', 'haha', 'hahaha'] and words
+    run_test(tmp_path, test)
+
+
+def test_timed_pieces_use_segments_then_sentences():
+    import laughter
+    assert laughter.timed_pieces({'text': 'a b', 'words': [{'word': ' a', 'start': 0.5, 'end': 1.0}]}, 1000, 9000) == \
+        [{'word': ' a', 'start_ms': 1500, 'end_ms': 2000}]
+    segs = {'text': 'One. Two.', 'segments': [{'start': 0.0, 'end': 2.0, 'text': ' One.'},
+                                                 {'start': 4.0, 'end': 6.0, 'text': ' Two.'}]}
+    assert laughter.timed_pieces(segs, 1000, 9000) == [{'word': ' One.', 'start_ms': 1000, 'end_ms': 3000},
+                                                       {'word': ' Two.', 'start_ms': 5000, 'end_ms': 7000}]
+    assert laughter.mark(laughter.timed_pieces(segs, 1000, 9000), [{'start_ms': 2500, 'end_ms': 3500, 'marker': 'haha'}],
+                         1000)[0] == 'One. haha Two.'
+    assert laughter.timed_pieces({'text': 'Hi there. Bye!'}, 0, 1400) == [
+        {'word': ' Hi there.', 'start_ms': 0, 'end_ms': 969}, {'word': ' Bye!', 'start_ms': 969, 'end_ms': 1400}]
+    assert laughter.timed_pieces({'text': '  '}, 0, 1000) == [] and laughter.timed_pieces({}, 0, 1000) == []

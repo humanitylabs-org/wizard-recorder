@@ -330,7 +330,7 @@ body { overflow: hidden; }
 .recorder .stop kbd { font: 500 0.6875rem/1 var(--w-font); opacity: .75; }
 .recorder.is-paused .w-live-dot { background: var(--w-text-3); }
 .recorder.is-paused .w-live-dot::after { display: none; }
-.recorder .paused { font-size: 0.75rem; color: var(--w-warn); }
+.recorder .paused { font-size: 0.75rem; line-height: 1.2; color: var(--w-warn); text-wrap: balance; }
 .recorder .q { font-size: 0.75rem; color: var(--w-text-3); white-space: nowrap; padding: 0 6px; }
 .recorder .q.warn { color: var(--w-warn); }
 .recorder.is-state { padding: 10px 16px; gap: 12px; font-size: 0.8438rem; color: var(--w-text-2); }

@@ -323,3 +323,14 @@ def test_default_transcriber_host_is_a_declared_connection():
         assert re.match(r'http://transcriber:\d+/', url), url
     # `transcription` is the slot the Transcriber app (id transcriber) provides; the link answers by its app id.
     assert 'transcription' in uses or 'transcriber' in uses, uses
+
+
+def test_stop_reason_device_stopped(tmp_path):
+    # wizard-recorder#65: a phone recorder that stopped without the owner's Stop is saved as device_stopped, not user.
+    async def test(s,c):
+        mid=(await c.post('/api/meetings',json={'title':'Standup'})).json()['id']
+        assert (await c.post(f'/api/meetings/{mid}/stop',json={'reason':'nonsense'})).status_code==400
+        assert (await c.post(f'/api/meetings/{mid}/stop',json={'reason':'device_stopped'})).status_code==200
+        with s.closing(s.db()) as db:
+            assert db.execute('SELECT stop_reason FROM meetings WHERE id=?',(mid,)).fetchone()[0]=='device_stopped'
+    run_test(tmp_path,test)

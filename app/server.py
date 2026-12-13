@@ -1495,7 +1495,8 @@ async def get_capture_events(mid: str):
     return {"events": list(CAPTURE_EVENTS.get(_mid(mid), ()))}
 
 
-STOP_REASONS = {"user", "pause_timeout", "process_death", "stale"}
+# device_stopped: the phone's recorder stopped and the owner did not press Stop (wizard-recorder#65).
+STOP_REASONS = {"user", "pause_timeout", "process_death", "stale", "device_stopped"}
 
 
 @app.post("/api/meetings/{mid}/stop")

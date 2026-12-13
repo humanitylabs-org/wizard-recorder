@@ -1487,14 +1487,65 @@ async function togglePause() {
 function onNativeState(s, eng) {
   const r = state.rec; if (!r || r.engine !== eng) return;
   if (r.phase === 'recording' && s.recording) {
-    if (!!s.paused !== !!r.paused) { r.paused = !!s.paused; if (r.paused) live.pause(); renderPill(); notifyNative(); }
+    const loanId = (s.paused && s.handoffId) || null; // the shell's loan-start push names the loan
+    if (!!s.paused !== !!r.paused || loanId !== (r.loanId || null)) { r.paused = !!s.paused; r.loanId = loanId; if (r.paused) live.pause(); renderPill(); notifyNative(); }
     renderPillQueue();
     return;
   }
-  if (r.phase === 'recording' && s.recording === false) {
-    // Notification Stop crosses the same durable task finalization path; never delete on a push alone.
-    void stopRecording({reason:s.pausedMs >= (s.pauseTimeoutMs||PAUSE_LIMIT_MS)-1000 ? 'pause_timeout' : 'user'});
-  }
+  // Not a Stop by itself (issue #65): look first, end only what really ended.
+  if (r.phase === 'recording' && s.recording === false) void recheckNativeStop(r, s);
+}
+// A "not recording" push the Recorder did not ask for (a bridge reconnect, a page reload, a mic-loan edge) is a reason
+// to look, never a Stop by itself (issue #65). The meeting ends only when the server says it ended (notification Stop,
+// the phone's pause limit, another device) or the shell's recorder no longer holds this take, and never in the
+// owner's name. The owner's own Stop (button, shortcut, palette, native pill) goes straight to stopRecording.
+const NATIVE_RECHECKS = 4, NATIVE_RECHECK_MS = 1500;
+// true: the shell still records this take; false: it no longer does; null: the shell can't say.
+function takeStillLive(r) {
+  let c; try { c = WizardApp.capture.current(); } catch { return null; }
+  if (!r.engine?.captureId) return null;
+  if (!c || c.id !== r.engine.captureId) return false;
+  return c.active !== false && ['recording', 'paused', 'handoff'].includes(c.phase);
+}
+function recheckNativeStop(r, s) {
+  if (r.recheck) return r.recheck;
+  const reason = s.pausedMs >= (s.pauseTimeoutMs || PAUSE_LIMIT_MS) - 1000 ? 'pause_timeout' : 'device_stopped';
+  const engine = r.engine, gone = () => state.rec !== r || r.phase !== 'recording';
+  captureDiag(engine, 'native_not_recording', { phase: s.phase || null });
+  const end = (why) => { captureDiag(engine, 'native_stop_confirmed', { why, reason }); return stopRecording({ reason }).then(() => 'stopped'); };
+  r.recheck = (async () => {
+    let live = null;
+    for (let i = 0; i < NATIVE_RECHECKS; i++) {
+      if (i) await sleep(NATIVE_RECHECK_MS);
+      if (gone()) return 'gone';
+      let server = null; try { server = await API.meeting(r.meetingId); } catch { /* unreachable: decide on the shell alone */ }
+      if (gone()) return 'gone';
+      if (server?.id === r.meetingId && server.status !== 'recording') return end('server_' + server.status);
+      live = takeStillLive(r);
+      if (live === true && server?.status === 'recording') { captureDiag(engine, 'native_recheck_live', { checks: i + 1 }); return 'live'; }
+    }
+    if (live === false) return end('take_ended');
+    captureDiag(engine, 'native_recheck_live', { checks: NATIVE_RECHECKS, unsure: true });
+    return 'live';
+  })().finally(() => { r.recheck = null; });
+  return r.recheck;
+}
+// The orb (or an app) borrows the meeting's mic for one take and the meeting pauses meanwhile (wizard-ux#2107): the
+// pill says so, so a loan never looks like an ended meeting (issue #65).
+function micLoan(r) {
+  if (!r?.paused) return null;
+  let info = null, cur = null;
+  try { info = r.engine?.session?.getInfo?.() || r.engine?.info || null; } catch { info = r.engine?.info || null; }
+  try { cur = WizardApp.capture.current(); } catch {}
+  if (cur && cur.id !== r.engine?.captureId) cur = null;
+  const open = [info?.meta, cur?.meta].flatMap((m) => m?.handoffs || []).find((x) => x?.status === 'paused' && !x.endedAt);
+  if (!open && !r.loanId && info?.phase !== 'handoff' && cur?.phase !== 'handoff') return null;
+  const app = open?.kind === 'app-take' && open.source ? String(open.source).replace(/^wizard-/, '').replace(/[-_.]+/g, ' ').trim() : '';
+  return { app: app ? app[0].toUpperCase() + app.slice(1) : null };
+}
+function pausedLabel(r) {
+  const loan = micLoan(r);
+  return !loan ? 'Paused' : loan.app ? `Paused \u00b7 ${loan.app} is using the mic` : `Paused \u00b7 talking to ${AGENT}`;
 }
 // Retry reattaches the retained capture; it never creates or cancels a replacement.
 async function retryRecording() {
@@ -1638,7 +1689,11 @@ let pillClock = 0;
 let recordingUpdateHold = null;
 function startPillClock() { if (!recordingUpdateHold) recordingUpdateHold = WizardApp.update.hold('Recorder recording'); stopPillClock(); pillClock = setInterval(() => { tickPillClock(); renderRecBanner(); }, 500); }
 function stopPillClock() { clearInterval(pillClock); pillClock = 0; }
-function tickPillClock() { const c = $('.clock', els.pill); if (c && state.rec) c.textContent = fmtClock(recElapsed()); }
+function tickPillClock() {
+  const c = $('.clock', els.pill); if (c && state.rec) c.textContent = fmtClock(recElapsed());
+  const p = $('.paused', els.pill);
+  if (p && state.rec) { const t = pausedLabel(state.rec); if (p.textContent !== t) p.textContent = t; els.pill.classList.toggle('is-lent', t !== 'Paused'); }
+}
 const BAR_SHAPE = [0.5, 0.8, 1, 0.75, 0.45];
 function setMeter(el, level) {
   if (!el) return;
@@ -1657,7 +1712,7 @@ function renderPill() {
   const show = r && m && r.meetingId === m.id && r.phase !== 'error';
   els.pill.hidden = !show;
   if (!show) { clear(els.pill); return; }
-  els.pill.className = `recorder${r.paused ? ' is-paused' : ''}`;
+  els.pill.className = `recorder${r.paused ? ' is-paused' : ''}${micLoan(r) ? ' is-lent' : ''}`;
   if (r.phase === 'starting') { els.pill.classList.add('is-state'); replace(els.pill, h('span', { class: 'w-spinner' }), 'Starting… allow the microphone if asked'); return; }
   if (r.phase === 'stopping' || r.phase === 'uploading') {
     els.pill.classList.add('is-state');
@@ -1676,7 +1731,7 @@ function renderPill() {
   }, h('span', { class: 'lbl', text: 'Them' }), meter());
   replace(els.pill,
     h('span', { class: 'rec-time' }, h('span', { class: 'w-live-dot' }), h('span', { class: 'clock', text: fmtClock(recElapsed()) })),
-    r.paused && h('span', { class: 'paused', text: 'Paused' }),
+    r.paused && h('span', { class: 'paused', text: pausedLabel(r) }),
     h('span', { class: 'divider' }),
     h('span', { class: 'chan me', title: 'Me: your microphone' }, h('span', { class: 'lbl', text: 'Me' }), meter()),
     them,

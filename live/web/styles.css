@@ -331,6 +331,9 @@ body { overflow: hidden; }
 .recorder.is-paused .w-live-dot { background: var(--w-text-3); }
 .recorder.is-paused .w-live-dot::after { display: none; }
 .recorder .paused { font-size: 0.75rem; color: var(--w-warn); }
+/* Mic lent to the orb or an app (issue #65): the meters have nothing to show, the reason gets their room. */
+.recorder.is-lent .chan, .recorder.is-lent .chan + .divider { display: none; }
+.recorder.is-lent .paused { white-space: nowrap; padding: 0 6px; }
 .recorder .q { font-size: 0.75rem; color: var(--w-text-3); white-space: nowrap; padding: 0 6px; }
 .recorder .q.warn { color: var(--w-warn); }
 .recorder.is-state { padding: 10px 16px; gap: 12px; font-size: 0.8438rem; color: var(--w-text-2); }

@@ -161,3 +161,35 @@ def words_ms(verbose: dict, offset_ms: int = 0) -> list[dict]:
         except (KeyError, TypeError, ValueError):
             continue
     return out
+
+
+def timed_pieces(verbose: dict, offset_ms: int, total_ms: int) -> list[dict]:
+    """What mark() places the laughs between, in the words_ms() shape (issue 62).
+
+    The transcriber's word timings when it sent them; else its segments (one piece per sentence); else its text cut
+    into sentences, timed by their share of the stretch's length, so a marker only ever lands between sentences. A
+    transcriber without word timings (the Voice service answers text only) must never cost the spoken words."""
+    words = words_ms(verbose, offset_ms)
+    if words:
+        return words
+    segs = []
+    for s in verbose.get("segments") or []:
+        try:
+            text = str(s.get("text") or "").strip()
+            if text:
+                segs.append({"word": " " + text, "start_ms": offset_ms + int(float(s["start"]) * 1000),
+                             "end_ms": offset_ms + int(float(s["end"]) * 1000)})
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    if segs:
+        return segs
+    sentences = [t for t in _SENTENCE_END.split((verbose.get("text") or "").strip()) if t]
+    chars, pos, out = sum(len(t) for t in sentences) or 1, 0, []
+    for t in sentences:
+        a, pos = pos, pos + len(t)
+        out.append({"word": " " + t, "start_ms": offset_ms + max(0, total_ms) * a // chars,
+                    "end_ms": offset_ms + max(0, total_ms) * pos // chars})
+    return out
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?\u2026])\s+")

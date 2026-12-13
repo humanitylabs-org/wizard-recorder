@@ -803,7 +803,23 @@ async def stt_words(client: httpx.AsyncClient, data: bytes, prompt: str = "") ->
     d = r.json()
     if re.search(r"(?i)^(i'?m sorry|i cannot|as an ai|i can'?t (help|assist|transcribe))", (d.get("text") or "").strip()):
         raise RuntimeError("assistant_refusal")
+    _note_missing_words(d)
     return d
+
+
+_missing_words_logged = False
+
+
+def _note_missing_words(verbose: dict) -> None:
+    """Say once per run when the transcriber answers words with no word timings (issue 62: the Voice service answers
+    text only). Laughter markers then go between its sentences, and speaker labels can't split a stretch."""
+    global _missing_words_logged
+    if _missing_words_logged or verbose.get("words") or not (verbose.get("text") or "").strip():
+        return
+    _missing_words_logged = True
+    log.warning("the transcriber at %s sends no word timings (it ignores timestamp_granularities): laughter markers "
+                "go between its sentences instead of between words, and speaker labels can't split a stretch",
+                httpx.URL(STT_URL).host if STT_URL else "?")
 
 
 def _pcm16k(data: bytes) -> bytes | None:
@@ -840,7 +856,7 @@ async def stt_marked(client: httpx.AsyncClient, data: bytes, start_ms: int, prom
         log.warning("word timings failed, transcript without laughter markers: %s", exc)
         return await stt(client, data, prompt=prompt), None
     import laughter
-    return laughter.mark(laughter.words_ms(verbose, start_ms), laughs, start_ms)
+    return laughter.mark(laughter.timed_pieces(verbose, start_ms, len(pcm) // 32), laughs, start_ms)
 
 
 async def stt_segment(client: httpx.AsyncClient, data: bytes, start_ms: int,
@@ -860,15 +876,15 @@ async def stt_segment(client: httpx.AsyncClient, data: bytes, start_ms: int,
     words = laughter.words_ms(verbose, start_ms)
     text = (verbose.get("text") or "").strip()
     laughs: list = []
+    pcm = _pcm16k(data)
     try:
-        pcm = _pcm16k(data)
-        if pcm and words:
+        if pcm:  # issue 62: with or without word timings; mark() places laughs by whatever timings there are
             laughs = await asyncio.to_thread(laughter.detect, pcm)
     except Exception as exc:  # noqa: BLE001
         log.warning("laughter detection failed: %s", exc)
     if laughs:
-        text, marks = laughter.mark(words, laughs, start_ms)
-        return text, marks, words
+        text, marks = laughter.mark(laughter.timed_pieces(verbose, start_ms, len(pcm) // 32), laughs, start_ms)
+        return text, marks, words or None
     return text, None, words or None
 
 

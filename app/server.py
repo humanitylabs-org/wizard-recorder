@@ -35,6 +35,11 @@ from wizard_switches import switch_on
 
 VERSION = "0.2.23"
 log = logging.getLogger("meetings")
+# On a box start.py runs uvicorn directly, which sets up only its own loggers: without this the app's INFO lines
+# (capture steps, stop sources; wizard-ux#2883) were dropped and only warnings reached `docker logs`.
+log.setLevel(logging.INFO)
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 BKK = ZoneInfo(os.environ.get("MEETINGS_TIMEZONE", "UTC"))
 BASE = "/meetings"
 HOME = Path.home()

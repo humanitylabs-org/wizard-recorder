@@ -357,3 +357,13 @@ def test_stop_source_is_logged_and_kept(tmp_path, caplog):
         with s.closing(s.db()) as db:
             assert db.execute('SELECT stop_source FROM meetings WHERE id=?', (mid,)).fetchone()[0] is None
     run_test(tmp_path, test)
+
+
+def test_app_info_lines_reach_the_box_log(tmp_path):
+    # wizard-ux#2883: on a box uvicorn configures only its own loggers; the stop/capture lines must still be printed.
+    import subprocess
+    code = ("import logging, sys; sys.path.insert(0, 'app'); import server; "
+            "server.log.info('stop mt_x reason=user source=notification')")
+    out = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                         text=True, env={**os.environ, 'MEETINGS_DATA': str(tmp_path)}, timeout=60)
+    assert 'INFO meetings stop mt_x reason=user source=notification' in out.stderr, out.stderr[-2000:]

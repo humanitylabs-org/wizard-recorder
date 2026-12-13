@@ -35,6 +35,11 @@ from wizard_switches import switch_on
 
 VERSION = "0.2.23"
 log = logging.getLogger("meetings")
+# On a box start.py runs uvicorn directly, which sets up only its own loggers: without this the app's INFO lines
+# (capture steps, stop sources; wizard-ux#2883) were dropped and only warnings reached `docker logs`.
+log.setLevel(logging.INFO)
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 BKK = ZoneInfo(os.environ.get("MEETINGS_TIMEZONE", "UTC"))
 BASE = "/meetings"
 HOME = Path.home()
@@ -175,7 +180,7 @@ class Store:
             # Stop contract (Wizard OS native recorder + browser): how the recording ended and the last seq
             # per track the client promised, so finalizing waits for every chunk instead of racing them.
             for col, ddl in (("final_seq_json", "TEXT"), ("stop_reason", "TEXT"), ("stop_at", "REAL"),
-                             ("last_chunk_at", "REAL")):
+                             ("last_chunk_at", "REAL"), ("stop_source", "TEXT")):
                 if col not in cols:
                     c.execute(f"ALTER TABLE meetings ADD COLUMN {col} {ddl}")
             # Laughter markers (issue 34): each marker's own timing, JSON [{text,start_ms,end_ms}]; NULL otherwise.
@@ -1497,6 +1502,10 @@ async def get_capture_events(mid: str):
 
 # device_stopped: the phone's recorder stopped and the owner did not press Stop (wizard-recorder#65).
 STOP_REASONS = {"user", "pause_timeout", "process_death", "stale", "device_stopped"}
+# Which control sent the stop (wizard-ux#2883): the phone sends it next to the reason, e.g. "notification",
+# "user_button", "app_closed", "page", "pause_timeout", "process_death". Logged and kept so an "it ended by itself"
+# report is answerable from this app's log alone. Optional; an unknown word is kept as is, anything else refused.
+STOP_SOURCE = re.compile(r"[a-z_]{1,32}")
 
 
 @app.post("/api/meetings/{mid}/stop")
@@ -1521,14 +1530,20 @@ async def stop_meeting(mid: str, request: Request):
     reason = body.get("reason") or "user"
     if reason not in STOP_REASONS:
         raise HTTPException(400, f"reason must be one of {sorted(STOP_REASONS)}")
+    source = body.get("source")
+    if source is not None and (not isinstance(source, str) or not STOP_SOURCE.fullmatch(source)):
+        raise HTTPException(400, "source must be a lowercase word")
     with closing(db()) as c:
         row = c.execute("SELECT status FROM meetings WHERE id=? AND deleted=0", (_mid(mid),)).fetchone()
         if not row:
             raise HTTPException(404, "meeting not found")
+        log.info("stop %s reason=%s source=%s status=%s final_seq=%s", mid, reason, source or "-", row["status"],
+                 json.dumps(final_seq) if final_seq else "-")
         if row["status"] == "recording":
             c.execute("UPDATE meetings SET status='processing', ended_at=?, updated_at=?, stop_reason=?, stop_at=?,"
-                      " final_seq_json=? WHERE id=?",
-                      (now_iso(), now_iso(), reason, time.time(), json.dumps(final_seq) if final_seq else None, mid))
+                      " final_seq_json=?, stop_source=? WHERE id=?",
+                      (now_iso(), now_iso(), reason, time.time(), json.dumps(final_seq) if final_seq else None, source,
+                       mid))
         elif final_seq:
             # A retried stop (phone came back online) may carry the promise the first one lacked.
             c.execute("UPDATE meetings SET final_seq_json=COALESCE(final_seq_json, ?) WHERE id=?",

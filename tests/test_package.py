@@ -334,3 +334,26 @@ def test_stop_reason_device_stopped(tmp_path):
         with s.closing(s.db()) as db:
             assert db.execute('SELECT stop_reason FROM meetings WHERE id=?',(mid,)).fetchone()[0]=='device_stopped'
     run_test(tmp_path,test)
+
+
+def test_stop_source_is_logged_and_kept(tmp_path, caplog):
+    # wizard-ux#2883: the phone says which stop it was (notification, Recorder's Stop button, Recorder closed), so an
+    # "it ended by itself" report is answerable from this app's log alone. The reason stays one of STOP_REASONS.
+    async def test(s, c):
+        seen = {}
+        for source in ('notification', 'user_button', 'app_closed'):
+            mid = (await c.post('/api/meetings', json={})).json()['id']
+            with caplog.at_level('INFO', logger='meetings'):
+                r = await c.post(f'/api/meetings/{mid}/stop', json={'final_seq': {'me': 2}, 'reason': 'user', 'source': source})
+            assert r.status_code == 200
+            assert f'stop {mid} reason=user source={source} status=recording' in caplog.text
+            with s.closing(s.db()) as db:
+                seen[source] = tuple(db.execute('SELECT stop_reason, stop_source FROM meetings WHERE id=?', (mid,)).fetchone())
+        assert seen == {k: ('user', k) for k in ('notification', 'user_button', 'app_closed')}
+        mid = (await c.post('/api/meetings', json={})).json()['id']
+        assert (await c.post(f'/api/meetings/{mid}/stop', json={'source': 'Not A Word'})).status_code == 400
+        assert (await c.post(f'/api/meetings/{mid}/stop', json={'source': 7})).status_code == 400
+        assert (await c.post(f'/api/meetings/{mid}/stop', json={})).status_code == 200  # older phones send none
+        with s.closing(s.db()) as db:
+            assert db.execute('SELECT stop_source FROM meetings WHERE id=?', (mid,)).fetchone()[0] is None
+    run_test(tmp_path, test)

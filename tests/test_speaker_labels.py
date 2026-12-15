@@ -27,11 +27,77 @@ def test_speakers_are_numbered_in_order_of_first_word():
     assert turns[0] == {'start_ms': 0, 'end_ms': 4000, 'key': 'S1'}
 
 
-def test_segment_takes_the_speaker_who_overlaps_most_and_is_not_split_without_words():
+def test_segment_takes_the_speaker_who_overlaps_most_when_only_one_talks_in_it():
     turns, _ = sl.ordered_turns([turn(0, 3, 'a'), turn(3, 10, 'b')], 'S')
-    seg = {'id': 'x', 'source': 'me', 'start_ms': 0, 'end_ms': 10_000, 'text': 'Hello there. Fine thanks.'}
-    assert sl.split_segment(seg, None, turns) == [dict(seg_piece, key='S2') for seg_piece in
-                                                  [{'start_ms': 0, 'end_ms': 10_000, 'text': seg['text']}]]
+    seg = {'id': 'x', 'source': 'me', 'start_ms': 3000, 'end_ms': 10_000, 'text': 'Hello there. Fine thanks.'}
+    assert sl.split_segment(seg, None, turns) == [{'key': 'S2', 'start_ms': 3000, 'end_ms': 10_000, 'text': seg['text']}]
+    assert sl.assign([dict(seg, source='me')], {}, {'me': turns})['x'] == [
+        {'key': 'S2', 'start_ms': 3000, 'end_ms': 10_000, 'text': seg['text']}]
+
+
+def test_a_stretch_without_word_timings_is_split_where_the_speaker_changes():
+    # wizard-recorder#70: the Voice Service sends text only, so a ~24 s stretch holds both people of a conversation.
+    turns, _ = sl.ordered_turns([turn(0.3, 6, 'a'), turn(6.5, 13, 'b'), turn(13.4, 20, 'a'), turn(20.5, 24, 'b')], 'S')
+    text = ('I think we should leave early tomorrow morning. Why, is the traffic that bad on a Friday? '
+            'It is terrible after eight, trust me on this one. Fine, six thirty then.')
+    seg = {'id': 'x', 'source': 'me', 'start_ms': 0, 'end_ms': 24_000, 'text': text}
+    pieces = sl.assign([seg], {}, {'me': turns})['x']
+    assert [p['key'] for p in pieces] == ['S1', 'S2', 'S1', 'S2']
+    assert [p['text'] for p in pieces] == ['I think we should leave early tomorrow morning.',
+                                           'Why, is the traffic that bad on a Friday?',
+                                           'It is terrible after eight, trust me on this one.', 'Fine, six thirty then.']
+    assert ' '.join(p['text'] for p in pieces) == text  # the owner's text is unchanged
+    assert pieces[0]['start_ms'] == 0 and pieces[-1]['end_ms'] == 24_000
+    assert [p['start_ms'] for p in pieces[1:]] == [6500, 13_400, 20_500]
+
+
+def test_without_word_timings_a_cut_with_no_sentence_end_nearby_follows_the_speech_time():
+    turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5, 10, 'b')], 'S')
+    text = ' '.join(f'w{i:02d}' for i in range(20))
+    pieces = sl.split_by_speech({'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': text}, turns)
+    assert [p['key'] for p in pieces] == ['S1', 'S2']
+    assert pieces[0]['text'].split()[-1] in ('w09', 'w10') and ' '.join(p['text'] for p in pieces) == text
+
+
+def test_without_word_timings_the_cut_follows_voiced_time_not_pauses():
+    # Speaker a talks 0-2 s then pauses 6 s inside the same turn; b talks 8-10 s. By turn length a would get 80% of
+    # the words; by voiced time (the meter) each gets half.
+    turns, _ = sl.ordered_turns([turn(0, 8, 'a'), turn(8, 10, 'b')], 'S')
+    text = 'one two three four five six seven eight nine ten'
+    seg = {'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': text}
+    voiced = lambda a, b: max(0, min(b, 2000) - max(a, 0)) + max(0, min(b, 10_000) - max(a, 8000))  # noqa: E731
+    assert [p['text'] for p in sl.split_by_speech(seg, turns, voiced)] == ['one two three four five',
+                                                                         'six seven eight nine ten']
+    assert [p['text'] for p in sl.split_by_speech(seg, turns)][0] == 'one two three four five six seven eight'
+
+
+def test_voice_meter_counts_loud_frames_only(tmp_path):
+    import wave
+    import numpy as np
+    rng = np.random.default_rng(70)
+    pcm = np.concatenate([rng.normal(0, 30, 16000), rng.normal(0, 3000, 32000), rng.normal(0, 30, 16000)])
+    path = tmp_path / 't.wav'
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm.astype(np.int16).tobytes())
+    meter = sl.voice_meter(path)
+    assert meter(0, 1000) == 0 and meter(1000, 3000) == 2000 and 1900 <= meter(0, 4000) <= 2100
+
+
+def test_a_transcriber_loop_does_not_push_the_cuts_along():
+    # Tester receipt on #70: a small whisper wrote "he said to the universe" over and over in an 18 s stretch; those
+    # extra words pushed every cut past the real speaker change.
+    assert sl.repeats('he said it he said it he said it ok'.split()) == [False] * 3 + [True] * 6 + [False]
+    turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5, 10, 'b')], 'S')
+    loop = ' '.join(['he said to the universe,'] * 12)
+    text = f'Whatever you think is fine by me. Then {loop} we go.'
+    pieces = sl.split_by_speech({'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': text}, turns)
+    assert [p['text'] for p in pieces] == ['Whatever you think is fine by me.', text.split('me. ')[1]]
+
+
+def test_without_word_timings_a_short_interjection_does_not_split():
+    turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5.0, 5.4, 'b'), turn(5.4, 10, 'a')], 'S')
+    seg = {'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': 'One two three. Four five six seven.'}
+    assert sl.split_by_speech(seg, turns) == [{'key': 'S1', 'start_ms': 0, 'end_ms': 10_000, 'text': seg['text']}]
 
 
 def test_segment_is_split_at_a_speaker_change_its_word_timings_show_and_text_is_kept():
@@ -94,6 +160,44 @@ def test_long_tracks_keep_speaker_numbers_across_windows():
     assert [(round(t['start'], 1), t['speaker']) for t in second] == [(600.5, 'g2'), (606.0, 'g3'), (611.0, 'g1')]
 
 
+def test_speakers_the_model_hears_as_one_voice_are_merged():
+    # wizard-recorder#70: the other person came out as Speakers 2, 3, 5, 6, 7 and 9. Clips side by side: g1, g2, g3
+    refs = [('g1', 0, 6), ('g2', 7, 13), ('g3', 14, 20), ('g1', 21, 27), ('g2', 28, 34), ('g3', 35, 41)]
+    raw = [turn(0, 6, 0), turn(7, 13, 1), turn(14, 20, 1), turn(21, 27, 0), turn(28, 34, 1), turn(35, 41, 1)]
+    assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g2'}
+    # distinct voices stay distinct; a clip the model barely hears gives no vote
+    raw = [turn(0, 6, 0), turn(7, 13, 1), turn(14, 15, 0), turn(21, 27, 0), turn(28, 34, 1), turn(35, 41, 2)]
+    assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g3'}
+    # a speaker whose clips sound like two voices is never merged (the review's guard against collapsing two people)
+    raw = [turn(0, 6, 0), turn(7, 13, 1), turn(14, 20, 1), turn(21, 27, 0), turn(28, 34, 1), turn(35, 41, 0)]
+    assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g3'}
+
+
+def test_merge_same_voices_rejoins_a_person_split_over_windows(tmp_path):
+    import wave
+    wav = tmp_path / 'me.wav'
+    with wave.open(str(wav), 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(b'\0\0' * 16000 * 60)
+    # A talks 0-10 and 30-40 (g1), B talks 10-20 (g2) and, after a window whose link failed, 40-50 as g3
+    turns = [turn(0, 10, 'g1'), turn(10, 20, 'g2'), turn(30, 40, 'g1'), turn(40, 50, 'g3')]
+    seen = {}
+
+    async def diarize(path, model, work, cancelled):
+        import wave as wv
+        with wv.open(str(path)) as f:
+            seen['seconds'] = f.getnframes() / 16000
+        assert Path(path).parent.name == 'voices'
+        # the clips come round robin by talk time: g1, g2, g3, g1, (g2 and g3 have one solo stretch each)
+        return [turn(0, 6, 'A'), turn(7, 13, 'B'), turn(14, 20, 'B'), turn(21, 27, 'A')]
+    real, sl.diarize = sl.diarize, diarize
+    try:
+        out = asyncio.run(sl.merge_same_voices(wav, turns, Path('m'), tmp_path, lambda: False))
+    finally:
+        sl.diarize = real
+    assert [t['speaker'] for t in out] == ['g1', 'g2', 'g1', 'g2']
+    assert seen['seconds'] == 28.0 and not (tmp_path / 'voices').exists()
+
+
 # ---------------------------------------------------------------- the app
 
 def switch(tmp_path, on):
@@ -128,6 +232,8 @@ def fake_runtime(s, tmp_path, turns_for):
     calls = []
 
     async def diarize(wav, model, work, cancelled):
+        if Path(wav).parent.name == 'voices':
+            return []  # the same-voice check hears nothing here: no speakers are merged
         calls.append(Path(wav).parent.name)
         return turns_for(Path(wav))
     sl.diarize = diarize

@@ -59,6 +59,30 @@ def test_without_word_timings_a_cut_with_no_sentence_end_nearby_follows_the_spee
     assert pieces[0]['text'].split()[-1] in ('w09', 'w10') and ' '.join(p['text'] for p in pieces) == text
 
 
+def test_without_word_timings_the_cut_follows_voiced_time_not_pauses():
+    # Speaker a talks 0-2 s then pauses 6 s inside the same turn; b talks 8-10 s. By turn length a would get 80% of
+    # the words; by voiced time (the meter) each gets half.
+    turns, _ = sl.ordered_turns([turn(0, 8, 'a'), turn(8, 10, 'b')], 'S')
+    text = 'one two three four five six seven eight nine ten'
+    seg = {'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': text}
+    voiced = lambda a, b: max(0, min(b, 2000) - max(a, 0)) + max(0, min(b, 10_000) - max(a, 8000))  # noqa: E731
+    assert [p['text'] for p in sl.split_by_speech(seg, turns, voiced)] == ['one two three four five',
+                                                                         'six seven eight nine ten']
+    assert [p['text'] for p in sl.split_by_speech(seg, turns)][0] == 'one two three four five six seven eight'
+
+
+def test_voice_meter_counts_loud_frames_only(tmp_path):
+    import wave
+    import numpy as np
+    rng = np.random.default_rng(70)
+    pcm = np.concatenate([rng.normal(0, 30, 16000), rng.normal(0, 3000, 32000), rng.normal(0, 30, 16000)])
+    path = tmp_path / 't.wav'
+    with wave.open(str(path), 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(pcm.astype(np.int16).tobytes())
+    meter = sl.voice_meter(path)
+    assert meter(0, 1000) == 0 and meter(1000, 3000) == 2000 and 1900 <= meter(0, 4000) <= 2100
+
+
 def test_without_word_timings_a_short_interjection_does_not_split():
     turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5.0, 5.4, 'b'), turn(5.4, 10, 'a')], 'S')
     seg = {'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': 'One two three. Four five six seven.'}
@@ -132,6 +156,9 @@ def test_speakers_the_model_hears_as_one_voice_are_merged():
     assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g2'}
     # distinct voices stay distinct; a clip the model barely hears gives no vote
     raw = [turn(0, 6, 0), turn(7, 13, 1), turn(14, 15, 0), turn(21, 27, 0), turn(28, 34, 1), turn(35, 41, 2)]
+    assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g3'}
+    # a speaker whose clips sound like two voices is never merged (the review's guard against collapsing two people)
+    raw = [turn(0, 6, 0), turn(7, 13, 1), turn(14, 20, 1), turn(21, 27, 0), turn(28, 34, 1), turn(35, 41, 0)]
     assert sl.same_voices(raw, refs) == {'g1': 'g1', 'g2': 'g2', 'g3': 'g3'}
 
 

@@ -182,9 +182,36 @@ MIN_RUN_MS = 600  # a speaker change shorter than this inside a stretch is a bli
 SNAP_WORDS = 8  # how far (in words) a cut may move to land on the end of a sentence
 
 
-def speech_runs(turns: list[dict], a: int, b: int) -> list[list]:
+def voice_meter(wav: Path, frame_ms: int = 20) -> Callable[[int, int], float]:
+    """(a_ms, b_ms) -> how many ms between a and b hold voice, from the track's loudness: frames more than 15 dB over
+    the track's quiet floor. The diarizer's turns also span the pauses inside a turn; this counts only the talking."""
+    import wave
+    import numpy as np
+    n = 16 * frame_ms
+    energy = []
+    with wave.open(str(wav)) as w:
+        while True:
+            block = np.frombuffer(w.readframes(n * 3000), dtype=np.int16)
+            if not len(block):
+                break
+            block = block[: len(block) // n * n].astype(np.float32).reshape(-1, n)
+            energy.append(10 * np.log10((block ** 2).mean(axis=1) + 1.0))
+    e = np.concatenate(energy) if energy else np.zeros(0)
+    if not len(e):
+        return lambda a, b: float(b - a)
+    on = e > np.percentile(e, 10) + 15
+    prefix = np.concatenate([[0], np.cumsum(on)])
+
+    def meter(a: int, b: int) -> float:
+        i, j = min(len(on), max(0, a // frame_ms)), min(len(on), max(0, b // frame_ms))
+        return float(prefix[j] - prefix[i]) * frame_ms if j > i else 0.0
+    return meter
+
+
+def speech_runs(turns: list[dict], a: int, b: int, meter: Callable[[int, int], float] | None = None) -> list[list]:
     """[[key, start_ms, end_ms, speech_ms]] of who talks inside [a, b], in order: overlapping talk goes to whoever
-    started last (the interruption), and runs shorter than MIN_RUN_MS fold into the run before them."""
+    started last (the interruption), and runs shorter than MIN_RUN_MS fold into the run before them. speech_ms is
+    the voiced time when a meter (voice_meter) is given, else the turns' length."""
     cuts = sorted({a, b, *(t[x] for t in turns for x in ("start_ms", "end_ms") if a < t[x] < b)})
     runs: list[list] = []
     for p, q in zip(cuts, cuts[1:]):
@@ -192,28 +219,29 @@ def speech_runs(turns: list[dict], a: int, b: int) -> list[list]:
         if not live:
             continue
         k = max(live, key=lambda t: t["start_ms"])["key"]
+        talk = meter(p, q) if meter else q - p
         if runs and runs[-1][0] == k:
-            runs[-1][2], runs[-1][3] = q, runs[-1][3] + (q - p)
+            runs[-1][2], runs[-1][3], runs[-1][4] = q, runs[-1][3] + talk, runs[-1][4] + (q - p)
         else:
-            runs.append([k, p, q, q - p])
+            runs.append([k, p, q, talk, q - p])
     while len(runs) > 1:
-        j = next((j for j, r in enumerate(runs) if r[3] < MIN_RUN_MS), None)
+        j = next((j for j, r in enumerate(runs) if r[4] < MIN_RUN_MS), None)
         if j is None:
             break
         r = runs.pop(j)
         n = runs[j - 1] if j else runs[0]
-        n[1], n[2], n[3] = min(n[1], r[1]), max(n[2], r[2]), n[3] + r[3]
+        n[1], n[2], n[3], n[4] = min(n[1], r[1]), max(n[2], r[2]), n[3] + r[3], n[4] + r[4]
         merged: list[list] = []
         for x in runs:
             if merged and merged[-1][0] == x[0]:
-                merged[-1][2], merged[-1][3] = x[2], merged[-1][3] + x[3]
+                merged[-1][2], merged[-1][3], merged[-1][4] = x[2], merged[-1][3] + x[3], merged[-1][4] + x[4]
             else:
                 merged.append(x)
         runs = merged
-    return runs
+    return [r[:4] for r in runs]
 
 
-def split_by_speech(seg: dict, turns: list[dict]) -> list[dict]:
+def split_by_speech(seg: dict, turns: list[dict], meter: Callable[[int, int], float] | None = None) -> list[dict]:
     """Pieces of a segment that has no word timings (wizard-recorder#70: the Voice Service sends none, and its ~24 s
     stretches hold both people of a conversation). The words are spread over the speech the diarizer heard in the
     stretch, so each speaker change lands at the matching place in the text; each cut then moves to the nearest
@@ -221,13 +249,15 @@ def split_by_speech(seg: dict, turns: list[dict]) -> list[dict]:
     back is the segment's text."""
     whole = [{"key": speaker_at(turns, seg["start_ms"], seg["end_ms"]), "start_ms": seg["start_ms"],
               "end_ms": seg["end_ms"], "text": seg["text"]}]
-    runs = speech_runs(turns, seg["start_ms"], seg["end_ms"])
+    runs = speech_runs(turns, seg["start_ms"], seg["end_ms"], meter)
     if len(runs) == 1:
         return [dict(whole[0], key=runs[0][0])]
     toks = [m for m in re.finditer(r"\S+", seg["text"])]
     if len(runs) < 2 or len(toks) < 4:
         return whole
     total = sum(r[3] for r in runs)
+    if total <= 0:
+        return whole
     weight = [len(m.group()) + 1 for m in toks]
     cum = [0]
     for w in weight:
@@ -261,7 +291,8 @@ def split_by_speech(seg: dict, turns: list[dict]) -> list[dict]:
     return pieces
 
 
-def assign(segments: list[dict], words: dict[str, list], turns_by_source: dict[str, list[dict]]) -> dict[str, list]:
+def assign(segments: list[dict], words: dict[str, list], turns_by_source: dict[str, list[dict]],
+           meters: dict[str, Callable[[int, int], float]] | None = None) -> dict[str, list]:
     """seg id -> pieces [{key,start_ms,end_ms,text}] for every segment whose source was diarized."""
     out: dict[str, list] = {}
     for s in segments:
@@ -269,7 +300,7 @@ def assign(segments: list[dict], words: dict[str, list], turns_by_source: dict[s
         if turns is None:
             continue
         w = words.get(s["id"])
-        pieces = split_segment(s, w, turns) if w else split_by_speech(s, turns)
+        pieces = split_segment(s, w, turns) if w else split_by_speech(s, turns, (meters or {}).get(s["source"]))
         if pieces and pieces[0]["key"]:
             out[s["id"]] = pieces
     return out
@@ -597,7 +628,8 @@ CLIPS = 3
 def same_voices(raw: list[dict], refs: list[tuple[Any, float, float]]) -> dict[Any, Any]:
     """speaker -> the speaker it really is, from one diarization of clips of every speaker side by side: speakers
     whose clips the model hears as one voice are one person (the one who talks most keeps the key; refs come in
-    that order)."""
+    that order). A speaker merges only when every clip of it that the model heard lands on that one voice, so a
+    real two-person talk never collapses into one speaker on a single doubtful clip."""
     voice: dict[Any, dict[Any, float]] = {}
     for who, a, b in refs:
         votes: dict[Any, float] = {}
@@ -613,7 +645,10 @@ def same_voices(raw: list[dict], refs: list[tuple[Any, float, float]]) -> dict[A
     for who, _a, _b in refs:
         if who in out or who not in voice:
             continue
-        v = max(voice[who].items(), key=lambda kv: kv[1])[0]
+        if len(voice[who]) > 1:  # its clips sound like different voices: leave it as it is
+            out[who] = who
+            continue
+        v = next(iter(voice[who]))
         out[who] = first.setdefault(v, who)
     return out
 
@@ -734,6 +769,8 @@ class Worker:
         work.mkdir(parents=True, exist_ok=True)
         turns: dict[str, list[dict]] = {}
         keys: dict[str, list[str]] = {}
+        meters: dict[str, Callable[[int, int], float]] = {}
+        src = "them" if call else plan[0]
         try:
             for i, what in enumerate(plan):
                 self._set(mid, stage=("Listening to the other side" if what == "them" else
@@ -744,6 +781,8 @@ class Worker:
                 raw = await diarize_long(Path(wav), model, work, cancelled,
                                          lambda f, i=i: self._set(mid, progress=(1 + i + 0.9 * f) / steps))
                 raw = await merge_same_voices(Path(wav), raw, model, work, cancelled)
+                if what == src:
+                    meters[src] = await asyncio.to_thread(voice_meter, Path(wav))
                 turns[what], keys[what] = ordered_turns(raw, "T" if (call and what == "them") else
                                                         "M" if what in ("me", "mix") and call else "S")
         except Cancelled:
@@ -759,8 +798,7 @@ class Worker:
                     words[sid] = json.loads(w)
                 except ValueError:
                     pass
-            src = "them" if call else plan[0]
-            pieces = assign([s for s in segs if s["source"] == src], words, {src: turns[src]})
+            pieces = assign([s for s in segs if s["source"] == src], words, {src: turns[src]}, meters)
             if call:  # the owner's own track stays Me (and can be renamed like any speaker)
                 pieces.update({s["id"]: [{"key": "me", "start_ms": s["start_ms"], "end_ms": s["end_ms"], "text": s["text"]}]
                                for s in segs if s["source"] == "me"})

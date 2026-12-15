@@ -83,6 +83,17 @@ def test_voice_meter_counts_loud_frames_only(tmp_path):
     assert meter(0, 1000) == 0 and meter(1000, 3000) == 2000 and 1900 <= meter(0, 4000) <= 2100
 
 
+def test_a_transcriber_loop_does_not_push_the_cuts_along():
+    # Tester receipt on #70: a small whisper wrote "he said to the universe" over and over in an 18 s stretch; those
+    # extra words pushed every cut past the real speaker change.
+    assert sl.repeats('he said it he said it he said it ok'.split()) == [False] * 3 + [True] * 6 + [False]
+    turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5, 10, 'b')], 'S')
+    loop = ' '.join(['he said to the universe,'] * 12)
+    text = f'Whatever you think is fine by me. Then {loop} we go.'
+    pieces = sl.split_by_speech({'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': text}, turns)
+    assert [p['text'] for p in pieces] == ['Whatever you think is fine by me.', text.split('me. ')[1]]
+
+
 def test_without_word_timings_a_short_interjection_does_not_split():
     turns, _ = sl.ordered_turns([turn(0, 5, 'a'), turn(5.0, 5.4, 'b'), turn(5.4, 10, 'a')], 'S')
     seg = {'id': 'x', 'start_ms': 0, 'end_ms': 10_000, 'text': 'One two three. Four five six seven.'}

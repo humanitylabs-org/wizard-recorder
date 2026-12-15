@@ -241,6 +241,23 @@ def speech_runs(turns: list[dict], a: int, b: int, meter: Callable[[int, int], f
     return [r[:4] for r in runs]
 
 
+def repeats(tokens: list[str], longest: int = 12) -> list[bool]:
+    """Which words only repeat the words right before them ("he said to the universe, he said to the universe, ..."):
+    a transcriber stuck in a loop writes far more words than were said, and those must not push the cuts along."""
+    norm = [re.sub(r"[^\w']", "", t.lower()) for t in tokens]
+    out = [False] * len(norm)
+    for n in range(1, longest + 1):
+        i = 0
+        while i + 2 * n <= len(norm):
+            if norm[i:i + n] == norm[i + n:i + 2 * n] and any(norm[i:i + n]):
+                for j in range(i + n, i + 2 * n):
+                    out[j] = True
+                i += n
+            else:
+                i += 1
+    return out
+
+
 def split_by_speech(seg: dict, turns: list[dict], meter: Callable[[int, int], float] | None = None) -> list[dict]:
     """Pieces of a segment that has no word timings (wizard-recorder#70: the Voice Service sends none, and its ~24 s
     stretches hold both people of a conversation). The words are spread over the speech the diarizer heard in the
@@ -258,7 +275,9 @@ def split_by_speech(seg: dict, turns: list[dict], meter: Callable[[int, int], fl
     total = sum(r[3] for r in runs)
     if total <= 0:
         return whole
-    weight = [len(m.group()) + 1 for m in toks]
+    weight = [0 if echo else len(m.group()) + 1 for m, echo in zip(toks, repeats([m.group() for m in toks]))]
+    if not any(weight):
+        return whole
     cum = [0]
     for w in weight:
         cum.append(cum[-1] + w)

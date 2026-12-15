@@ -10,8 +10,8 @@
     "utilities"
   ],
   "description": "Empty-by-default recorder backend with notes, native capture, audio upload, HTTP API, MCP and shared transcription.",
-  "tipi_version": 53,
-  "version": "0.2.24",
+  "tipi_version": 55,
+  "version": "0.2.25",
   "source": "https://github.com/humanitylabs-org/wizard-recorder",
   "exposable": false,
   "supported_architectures": [

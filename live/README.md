@@ -27,6 +27,7 @@ closed, for phone follow mode and finished recordings).
 | Live words model / Live summary model | `MIZEL_LIVE_REALTIME_MODEL` / `MIZEL_LIVE_SUMMARY_MODEL` | Tinfoil models |
 | Your main agent's name | `MIZEL_AGENT_NAME` | Ask cards and answers ("Wizard" if blank) |
 | Agent endpoint / Agent key for Ask | `WIZARD_ORB_API_URL` / `WIZARD_AGENT_KEY` | Ask cards and sending recordings to an agent; blank = "not connected" |
+| (none: a box whose Agent Service asks for the owner proof) | `WIZARD_OWNER_PROOF_FILE` | a file this service can read; its proof opens the Agent Service for Ask, sending and orb answers, where the agent key opens nothing |
 | Owner name in notes | `MEETINGS_OWNER_NAME` | owner identity in summaries |
 | Timezone | `MEETINGS_TIMEZONE` | times in thread titles and sent recordings |
 

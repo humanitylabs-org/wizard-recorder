@@ -11,7 +11,7 @@ LIVE = Path(__file__).resolve().parents[1] / 'live'
 GREEN = ['test-agent-router.mjs', 'test-live-recovery.mjs', 'test-no-system-audio-prompt.mjs',
          'test-orb-events.mjs', 'test-ready-extension.mjs', 'test-recording-retry.mjs',
          'test-recording-start-timeout.mjs', 'test-due-notify.mjs', 'test-speaker-labels.mjs',
-         'test-native-recheck.mjs']
+         'test-native-recheck.mjs', 'test-agent-auth.mjs']
 SQLITE = ['test-orb-authority.mjs']
 
 

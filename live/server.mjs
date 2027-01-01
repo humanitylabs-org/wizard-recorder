@@ -11,6 +11,7 @@ import { OrbEvents, discussionMarkdown } from './orb-events.mjs';
 import { queueAuthority, threadMessages } from './orb-authority.mjs';
 import { MAIN_AGENT, MAIN_AGENT_NAME, TIME_ZONE, publicAgents, validAgentId, transcriptPacket, threadTitle } from './agent-router.mjs';
 import * as dueNotify from './due-notify.mjs';
+import { agentAuth as authFor } from './agent-auth.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.HOME || HERE;
@@ -47,7 +48,7 @@ const LOG_PATH = path.join(DATA, 'events.jsonl');
 const orbEvents = new OrbEvents(path.join(DATA, 'orb-events.json'));
 const verifyOrbDelivery = await queueAuthority(process.env.WIZARD_ORB_QUEUE_DB);
 async function orbRead(route,row){const query=row.agent?`${route.includes('?')?'&':'?'}agent=${encodeURIComponent(row.agent)}`:'';
-  const r=await fetch(ORB_API+route+query,{headers:agentAuth(),signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Existing orb read unavailable');return r.json();}
+  const r=await fetch(ORB_API+route+query,{...agentAuth(ORB_API),signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Existing orb read unavailable');return r.json();}
 async function orbMessages(row){return threadMessages(orbRead,row);}
 setInterval(() => void orbEvents.refresh((id,row)=>orbRead(`/v1/runs/${encodeURIComponent(id)}`,row),orbMessages,verifyOrbDelivery), 5000).unref();
 
@@ -68,9 +69,12 @@ const secrets = {
 for (const k of ['TINFOIL_API_KEY', 'API_SERVER_KEY']) if (process.env[k]) secrets[k] = process.env[k];
 // The agent key is optional in a store install: without it live words and the summary still work, and Ask
 // cards say the agent is not connected. MIZEL_LIVE_REQUIRE_AGENT=1 keeps the old refuse-to-start rule.
-const missing = ['TINFOIL_API_KEY', ...(process.env.MIZEL_LIVE_REQUIRE_AGENT === '1' ? ['API_SERVER_KEY'] : [])].filter((k) => !secrets[k]);
+// What opens an agent address: the owner proof for the Agent Service, else the agent key (agent-auth.mjs).
+const agentAuth = (url) => authFor(url, { key: secrets.API_SERVER_KEY });
+const connected = (url) => Object.keys(agentAuth(url).headers).length > 0;
+const missing = ['TINFOIL_API_KEY'].filter((k) => !secrets[k]);
+if (process.env.MIZEL_LIVE_REQUIRE_AGENT === '1' && !connected(ORB_API)) missing.push('API_SERVER_KEY');
 if (missing.length) { console.error(`mizel-live refused to start: missing ${missing.join(', ')}`); process.exit(1); }
-const agentAuth = () => (secrets.API_SERVER_KEY ? { Authorization: 'Bearer ' + secrets.API_SERVER_KEY } : {});
 const provider = new TinfoilProvider(secrets.TINFOIL_API_KEY, null, REALTIME_MODEL, SUMMARY_MODEL);
 
 // ───────────── durable state: one Live thread per recording, and its ask cards ─────────────
@@ -196,9 +200,11 @@ function stopSummaries(mid) {
 }
 
 async function wizard(pathname, { method = 'GET', json, headers = {} } = {}) {
+  const auth = agentAuth(WIZARD_API);
   const res = await fetch(WIZARD_API + pathname, {
+    ...auth,
     method,
-    headers: { ...agentAuth(), ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    headers: { ...auth.headers, ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: json ? JSON.stringify(json) : undefined,
     signal: AbortSignal.timeout(30000),
   });
@@ -212,9 +218,11 @@ async function wizard(pathname, { method = 'GET', json, headers = {} } = {}) {
 const AGENTS_URL = process.env.WIZARD_AGENTS_URL || (() => { try { const u = new URL(ORB_API); return `${u.origin}/wizard/v1/agents`; } catch { return ''; } })();
 async function orbCall(pathname, { method = 'GET', json, headers = {}, agent = '' } = {}) {
   const q = agent ? `${pathname.includes('?') ? '&' : '?'}agent=${encodeURIComponent(agent)}` : '';
+  const auth = agentAuth(ORB_API);
   const res = await fetch(ORB_API + pathname + q, {
+    ...auth,
     method,
-    headers: { ...agentAuth(), ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    headers: { ...auth.headers, ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: json ? JSON.stringify(agent ? { ...json, agent } : json) : undefined,
     signal: AbortSignal.timeout(30000),
   });
@@ -227,8 +235,8 @@ let agentCache = { at: 0, list: null };
 async function listAgents({ fresh = false } = {}) {
   if (process.env.MIZEL_LIVE_DRY === '1' && process.env.MIZEL_LIVE_DRY_AGENTS) return publicAgents(JSON.parse(process.env.MIZEL_LIVE_DRY_AGENTS));
   if (!fresh && agentCache.list && Date.now() - agentCache.at < 30000) return agentCache.list;
-  if (!AGENTS_URL || !secrets.API_SERVER_KEY) return [{ id: MAIN_AGENT, label: MAIN_AGENT_NAME, privacy: 'standard', status: 'running' }];
-  const res = await fetch(AGENTS_URL, { headers: agentAuth(), signal: AbortSignal.timeout(10000) });
+  if (!AGENTS_URL || !connected(AGENTS_URL)) return [{ id: MAIN_AGENT, label: MAIN_AGENT_NAME, privacy: 'standard', status: 'running' }];
+  const res = await fetch(AGENTS_URL, { ...agentAuth(AGENTS_URL), signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`agents ${res.status}`);
   const list = publicAgents(await res.json());
   if (!list.some((a) => a.id === MAIN_AGENT)) list.unshift({ id: MAIN_AGENT, label: MAIN_AGENT_NAME, privacy: 'standard', status: 'running' });
@@ -400,11 +408,11 @@ async function dispatchAsk(ask, title) {
     ask.status = 'answered'; ask.answer = process.env.MIZEL_LIVE_DRY_LONG ? ('[dry run] long answer. ' + 'Here is a longer paragraph to check scrolling in the full answer sheet on a phone. '.repeat(40)) : `[dry run] would ask ${MAIN_AGENT_NAME}`; save();
     return broadcast(ask.meetingId, { type: 'ask', ask: publicAsk(ask) });
   }
-  if (!secrets.API_SERVER_KEY) {   // store install without an agent key: say so instead of a network error
+  const routed = ask.agent && ask.agent !== MAIN_AGENT;
+  if (!connected(routed ? ORB_API : WIZARD_API)) {   // store install without an agent key: say so instead of a network error
     ask.status = 'failed'; ask.error = `${ask.agentLabel || MAIN_AGENT_NAME} isn't connected to the Recorder yet. Add the agent key in the Recorder app's settings.`; save();
     return broadcast(ask.meetingId, { type: 'ask', ask: publicAsk(ask) });
   }
-  const routed = ask.agent && ask.agent !== MAIN_AGENT;
   const call = routed ? (pathname, opts = {}) => orbCall(pathname, { ...opts, agent: ask.agent }) : wizard;
   const who = ask.agentLabel || MAIN_AGENT_NAME;
   try {
@@ -688,7 +696,7 @@ const server = http.createServer(async (req, res) => {
   if (p === INTERNAL_CHAT && req.method === 'POST') return internalChat(req, res);
   if (p === BASE) return sendRaw(res, 308, '', 'text/plain', { Location: BASE + '/' });
   if (p.startsWith(BASE + '/')) p = p.slice(BASE.length);
-  if (p === '/live-health') return sendRaw(res, 200, JSON.stringify({ ok: true, realtimeModel: REALTIME_MODEL, summaryModel: SUMMARY_MODEL, wakeWord: false, automaticDispatch: false, manualAsk: true, agentRouter: true, build: WEB_BUILD, agentName: MAIN_AGENT_NAME, timeZone: TIME_ZONE, agentConnected: !!secrets.API_SERVER_KEY }), 'application/json');
+  if (p === '/live-health') return sendRaw(res, 200, JSON.stringify({ ok: true, realtimeModel: REALTIME_MODEL, summaryModel: SUMMARY_MODEL, wakeWord: false, automaticDispatch: false, manualAsk: true, agentRouter: true, build: WEB_BUILD, agentName: MAIN_AGENT_NAME, timeZone: TIME_ZONE, agentConnected: connected(ORB_API) }), 'application/json');
   if (p === '/orb-events' && req.method === 'GET') {
     const mid=url.searchParams.get('meetingId');
     return sendRaw(res,200,JSON.stringify({events:orbEvents.list(mid),discussions:discussionMarkdown(orbEvents.list(mid))}),'application/json');

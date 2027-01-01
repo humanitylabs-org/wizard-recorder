@@ -6,6 +6,7 @@ import json
 import tempfile
 import wave
 from pathlib import Path
+from urllib.parse import quote
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -20,10 +21,19 @@ def tool(name, description, properties=None, required=()):
     return {"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": properties or {}, "required": list(required), "additionalProperties": False}}
 
+def add_links(value):
+    """An answer with a `link` on each recording it names: it opens that one in the app inside Wizard
+    (wizard-os#2017, wizard-os spec/ITEM_LINKS.md; live/web/app.js parseHash)."""
+    def one(meeting):
+        place = '#/m/' + quote(meeting['id'], safe='')
+        return {**meeting, 'link': '/wizard-os-home/?open=mizel&page=' + quote(place, safe='')}
+    return {**value, 'meetings': [one(m) for m in value['meetings']]} if 'meetings' in value else one(value)
+
+
 ID = {"type": "string", "pattern": "^[A-Za-z0-9_-]{3,64}$"}
 TOOLS = [
-    tool("list_meetings", "List recordings in this app, newest first.", {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
-    tool("get_meeting", "Read one saved meeting with notes, audio status and transcript.", {"id": ID}, ["id"]),
+    tool("list_meetings", "List recordings in this app, newest first. Each has a `link` that opens it in Recorder. When you mention one to the owner, give its `link` as a Markdown link, copied exactly.", {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
+    tool("get_meeting", "Read one saved meeting with notes, audio status and transcript. `link` opens it in Recorder.", {"id": ID}, ["id"]),
     tool("search_meetings", "Search titles, notes and transcript text in this app only.", {"query": {"type": "string", "minLength": 1, "maxLength": 200}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["query"]),
     tool("start_recording", "Create a recording session. Device capture starts when the owner presses Record in the view; this tool never silently opens a microphone.", {"title": {"type": "string", "maxLength": 160}}),
     tool("stop_recording", "Request an active device to stop and flush audio. Await awaiting_device_ack until status becomes processing/ready; sessions without an active device finalize immediately.", {"id": ID}, ["id"]),
@@ -129,6 +139,7 @@ def install_routes(app):
                     value['capture'] = 'awaiting_device'
                 else:
                     value = await call_api('POST', '/api/meetings/'+arguments['id']+'/request-stop', json={})
+                value = add_links(value)
                 result = {'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}], 'structuredContent':value, 'isError':False}
             except HTTPException as e:
                 result = {'content':[{'type':'text','text':str(e.detail)}], 'isError':True}

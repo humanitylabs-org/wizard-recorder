@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'app'))
 from test_package import run_test  # noqa: E402
 
 LIVE_ENV = ('TINFOIL_API_KEY', 'WIZARD_AGENT_KEY', 'MIZEL_AGENT_NAME', 'MIZEL_LIVE_PORT', 'MIZEL_LIVE_UPSTREAM_PORT',
-            'MIZEL_LIVE_DRY', 'MEETINGS_TIMEZONE')
+            'MIZEL_LIVE_DRY', 'MEETINGS_TIMEZONE', 'WIZARD_OWNER_PROOF_FILE')
 
 
 @pytest.fixture(autouse=True)
@@ -63,10 +63,12 @@ def test_without_a_key_says_what_is_missing(tmp_path):
 
 
 def test_node_env_comes_from_the_install_only(tmp_path):
-    os.environ.update({'TINFOIL_API_KEY': 'k', 'WIZARD_AGENT_KEY': 'agent-k', 'MIZEL_AGENT_NAME': 'Ada'})
+    os.environ.update({'TINFOIL_API_KEY': 'k', 'WIZARD_AGENT_KEY': 'agent-k', 'MIZEL_AGENT_NAME': 'Ada',
+                       'WIZARD_OWNER_PROOF_FILE': '/run/owner-proof'})
     import live_screen
     env = live_screen.node_env(tmp_path)
     assert env['API_SERVER_KEY'] == 'agent-k' and env['MIZEL_AGENT_NAME'] == 'Ada'
+    assert env['WIZARD_OWNER_PROOF_FILE'] == '/run/owner-proof'
     assert env['HOME'] == env['MIZEL_LIVE_DATA'] == str(tmp_path / 'live')
     assert env['MEETINGS_DATA_DIR'] == str(tmp_path) and env['MIZEL_LIVE_BASE'] == '/live'
     assert env['MIZEL_ALLOWED_ORIGINS'] == ''
